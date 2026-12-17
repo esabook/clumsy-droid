@@ -231,9 +231,10 @@ bersih pilih satu aplikasi sebagai target, bukan *All apps*.
 
 **Filter `host ...` tidak kena.**
 Nama host dikenali dari jawaban DNS dan SNI HTTPS yang lewat setelah VPN aktif. Koneksi yang
-sudah terbuka sebelum Start, *Private DNS* (DoT), atau aplikasi yang memakai DNS-over-HTTPS
-sendiri tidak memberi nama tersebut. Lihat [docs/filter.md](docs/filter.md) untuk detail dan
-jalan keluarnya, atau pilih host dari daftar *Seen hosts*.
+sudah terbuka sebelum Start tidak punya nama, jadi tutup lalu buka lagi aplikasinya setelah Start.
+Server yang dihubungi lewat IP langsung tanpa TLS juga tidak punya nama; pakai `ip` untuk itu.
+Bila *Private DNS* aktif, nama hanya dikenali dari SNI. Detailnya di [docs/filter.md](docs/filter.md).
+Cara paling mudah: pakai aplikasinya sebentar, lalu pilih host dari daftar *Seen hosts*.
 
 **Traffic tiba-tiba normal lagi.**
 Android hanya mengizinkan satu VPN aktif. Jika aplikasi VPN lain dinyalakan, Clumsy dicabut
