@@ -100,22 +100,24 @@ class PagesTest {
     }
 
     @Test
-    fun scenarioIsSavedFromTextAndDeletedWithTwoTaps() {
+    fun scenarioIsBuiltStepByStepAndDeletedWithTwoTaps() {
         show { NetworkPage(ClumsyConfig(), {}, {}) }
-        val field = "new: name = 4g:10, offline:5"
-
-        rule.onNodeWithText(field).performScrollTo().performClick()
-        rule.onNode(hasSetTextAction()).performTextInput("Ui test = 6g:5")
-        rule.onNode(hasSetTextAction()).performImeAction()
-        rule.onNodeWithText("unknown profile", substring = true).performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("+  New scenario").performScrollTo().performClick()
+        rule.onNodeWithText("SAVE").performScrollTo().performClick() // nothing yet: refused
+        assertEquals(ToastType.WARNING, TopToast.current.value?.type)
         assertNull(SavedScenarios.byName("Ui test"))
 
-        rule.onNodeWithText(field).performScrollTo().performClick()
-        rule.onNode(hasSetTextAction()).performTextInput("Ui test = 3g:2, cut")
-        rule.onNode(hasSetTextAction()).performImeAction()
+        rule.onNode(hasSetTextAction()).performScrollTo().performTextInput("Ui test")
+        rule.onNodeWithText("5s").performScrollTo().performClick()
+        rule.onNodeWithText("+ 3G").performScrollTo().performClick()
+        rule.onNodeWithText("+ Cut connections").performScrollTo().performClick()
+        rule.onNodeWithText("+ 2G").performScrollTo().performClick()
+        rule.onNodeWithText("UNDO").performScrollTo().performClick() // drops 2G
+        rule.onNodeWithText("3G 5s → cut connections").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("SAVE").performScrollTo().performClick()
+        rule.waitForIdle()
+        assertEquals("3g:5,cut", SavedScenarios.byName("ui test")?.steps)
         rule.onNodeWithText("Ui test").performScrollTo().assertIsDisplayed()
-        rule.onNodeWithText("3G 2s → cut connections").performScrollTo().assertIsDisplayed()
-        assertNotNull(SavedScenarios.byName("ui test"))
 
         rule.onNodeWithContentDescription("DELETE").performScrollTo().performClick() // arms
         assertNotNull(SavedScenarios.byName("Ui test"))

@@ -1,5 +1,6 @@
 package dev.clumsydroid.ui
 
+import androidx.compose.foundation.layout.Column
 import android.content.Intent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
@@ -39,23 +40,26 @@ fun CapturesPage(onBack: (() -> Unit)?, embedded: Boolean = false) {
         if (r != null) HwKey("STOP", true, { Capture.stop() }, fontSize = 10.sp, hPad = 10.dp)
         else HwKey("REC", false, { Capture.start(context.filesDir) }, led = false, fontSize = 10.sp, hPad = 10.dp)
     }) {
-        PageSection("Recordings", when {
+        PageGroup("Recordings", when {
             rec != null -> "Recording… ${formatSize(rec!!.bytes)}"
-            running -> "Packets as the target app sent and received them (raw IP; open in Wireshark). Up to 100 MB each."
+            running -> "Packets as the target apps sent and received them (raw IP; open in Wireshark). Up to 100 MB each."
             else -> "Start the VPN, then REC."
-        })
-        if (files.isEmpty()) PageSection("No captures yet")
-        for (f in files) {
-            val recording = rec?.file == f
-            ListRow(f.name, "${formatSize(f.length())} · ${DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
-                .format(Date(f.lastModified()))}" + if (recording) " · recording" else "",
-                open == f.name, { open = if (open == f.name) null else f.name })
-            if (open == f.name && !recording) {
-                Row(Modifier.padding(start = 14.dp, end = 14.dp, bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    IconTextKey(HwIcon.SHARE, "SHARE", { share(context, f) })
-                    ConfirmKey(HwIcon.TRASH, "DELETE", armed == f.name, { on -> armed = if (on) f.name else null }, {
-                        f.delete(); open = null; files = Capture.list(context.filesDir)
-                    }, danger = true, height = 30.dp)
+        }) {
+            if (files.isEmpty()) GroupNote("No captures yet.")
+            for (f in files) {
+                val recording = rec?.file == f
+                Column {
+                    ListRow(f.name, "${formatSize(f.length())} · ${DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
+                        .format(Date(f.lastModified()))}" + if (recording) " · recording" else "",
+                        open == f.name, { open = if (open == f.name) null else f.name })
+                    if (open == f.name && !recording) {
+                        Row(Modifier.padding(start = 14.dp, end = 14.dp, bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            IconTextKey(HwIcon.SHARE, "SHARE", { share(context, f) })
+                            ConfirmKey(HwIcon.TRASH, "DELETE", armed == f.name, { on -> armed = if (on) f.name else null }, {
+                                f.delete(); open = null; files = Capture.list(context.filesDir)
+                            }, danger = true, height = 30.dp)
+                        }
+                    }
                 }
             }
         }

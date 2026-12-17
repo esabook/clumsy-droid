@@ -1,5 +1,16 @@
 package dev.clumsydroid.ui
 
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.clip
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.only
@@ -79,12 +90,68 @@ fun PageFrame(
     }
 }
 
+/** A heading with an optional note, above a group or on its own. */
 @Composable
 fun PageSection(text: String, note: String? = null) {
-    Column(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 4.dp)) {
-        Text(text.uppercase(), style = Hw.Label)
-        if (note != null) Text(note, style = Hw.Label.copy(fontSize = 10.sp, color = Hw.TextDim))
+    Column(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 6.dp)) {
+        Text(text.uppercase(), style = Hw.Label.copy(fontWeight = FontWeight.Bold))
+        if (note != null) {
+            Spacer(Modifier.height(2.dp))
+            Text(note, style = Hw.Label.copy(fontSize = 11.sp, letterSpacing = 0.2.sp, lineHeight = 15.sp))
+        }
     }
+}
+
+/**
+ * A titled card: each child (a row, a form, a row of keys) is one item, separated from the
+ * next by a thin line. Keeps a long page readable as a few blocks.
+ */
+@Composable
+fun PageGroup(title: String?, note: String? = null, content: @Composable () -> Unit) {
+    if (title != null) PageSection(title, note)
+    else Spacer(Modifier.height(10.dp))
+    val shape = RoundedCornerShape(12.dp)
+    val line = Hw.Divider.copy(alpha = 0.6f)
+    val bounds = remember { IntArray(64) }
+    var count by remember { mutableIntStateOf(0) }
+    Layout(
+        content = content,
+        modifier = Modifier
+            .padding(horizontal = 10.dp)
+            .fillMaxWidth()
+            .clip(shape)
+            .background(Hw.Panel)
+            .border(1.dp, Hw.PanelEdge, shape)
+            .drawWithContent {
+                drawContent()
+                val inset = 14.dp.toPx()
+                for (i in 0 until count) {
+                    val y = bounds[i].toFloat()
+                    drawLine(line, Offset(inset, y), Offset(size.width, y), 1.dp.toPx())
+                }
+            },
+    ) { measurables, constraints ->
+        val placeables = measurables.map { it.measure(constraints.copy(minHeight = 0)) }
+            .filter { it.height > 0 }
+        val h = placeables.sumOf { it.height }
+        layout(constraints.maxWidth, h) {
+            var y = 0
+            var n = 0
+            placeables.forEachIndexed { i, pl ->
+                pl.placeRelative(0, y)
+                y += pl.height
+                if (i < placeables.lastIndex && n < bounds.size) bounds[n++] = y
+            }
+            count = n
+        }
+    }
+}
+
+/** One line of help inside a group, e.g. what to do while it is empty. */
+@Composable
+fun GroupNote(text: String) {
+    Text(text, style = Hw.Label.copy(fontSize = 11.sp, letterSpacing = 0.2.sp, lineHeight = 15.sp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp))
 }
 
 /** One tappable row: title, a monospaced subtitle, an LED when selected, optional trailing keys. */
@@ -103,7 +170,7 @@ fun ListRow(
                 .fillMaxWidth()
                 .then(if (onClick != null && enabled) Modifier.clickable(onClick = onClick) else Modifier)
                 .background(if (selected) Hw.LedOn.copy(alpha = 0.08f) else androidx.compose.ui.graphics.Color.Transparent)
-                .padding(horizontal = 14.dp, vertical = 8.dp),
+                .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -116,6 +183,5 @@ fun ListRow(
             if (selected) Led(true, size = 6.dp)
             trailing?.invoke(this)
         }
-        HorizontalDivider(color = Hw.Divider.copy(alpha = 0.5f), thickness = 1.dp, modifier = Modifier.padding(start = 14.dp))
     }
 }

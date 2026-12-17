@@ -10,15 +10,17 @@ import dev.clumsydroid.impair.Hosts
 fun FilterPage(current: String, onPick: (String) -> Unit, onBack: () -> Unit, embedded: Boolean = false) {
     val hosts = remember { Hosts.recent() }
     PageFrame("Filter presets", onBack, embedded) {
-        PageSection("Presets")
-        for (p in FilterPresets.all) {
-            ListRow(p.name, p.filter.ifEmpty { "(no filter)" }, p.filter == current, { onPick(p.filter) })
+        PageGroup("Presets") {
+            for (p in FilterPresets.all) {
+                ListRow(p.name, p.filter.ifEmpty { "(no filter)" }, p.filter == current, { onPick(p.filter) })
+            }
         }
-        PageSection("Seen hosts", if (hosts.isEmpty()) "None yet: use the target app while the VPN is on."
-            else "Hosts the target app just contacted, newest first.")
-        for (h in hosts) {
-            val f = "host $h"
-            ListRow(h, f, f == current, { onPick(f) })
+        PageGroup("Seen hosts", if (hosts.isEmpty()) null else "Hosts the target app just contacted, newest first.") {
+            for (h in hosts) {
+                val f = "host $h"
+                ListRow(h, f, f == current, { onPick(f) })
+            }
+            if (hosts.isEmpty()) GroupNote("None yet: use the target app while the VPN is on.")
         }
     }
 }

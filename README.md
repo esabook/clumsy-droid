@@ -176,9 +176,10 @@ The **Profiles** tab (also opened by the key at the end of the NETWORK row) also
   *Train through a tunnel* (4G → 2G → Offline → 3G), *Flaky Wi-Fi*, *Wi-Fi to mobile handover*
   (weak Wi-Fi → cut connections → 4G). The NETWORK row shows the running step and a countdown;
   CANCEL stops it. Your own settings are never changed and apply again when it ends.
-  Make your own in the field under the list: `Commute = 4g:10, offline:5, cut, 3g:20` (a preset
-  key or saved profile name, then seconds; `cut` cuts all connections). The same name replaces it;
-  ✕ (tapped twice) deletes it.
+  Make your own with **+ New scenario** under the list: give it a name, pick how long each step
+  holds, then tap networks (or *Cut connections*) in the order they should happen; UNDO removes the
+  last step. The same name replaces it; the bin key (tapped twice) deletes it. Over adb the same
+  steps are written `4g:10,offline:5,cut`.
 - **IP version**: *IPv4 only* behaves like a network without IPv6: IPv6 is dropped and DNS AAAA
   lookups are answered empty, to test that the app works on IPv4-only networks. The NETWORK row
   shows *IPv4 only* while it is on.

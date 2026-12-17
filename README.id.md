@@ -175,9 +175,10 @@ Tab **Profiles** (juga dibuka lewat tombol di ujung baris NETWORK) juga berisi:
   *Train through a tunnel* (4G → 2G → Offline → 3G), *Flaky Wi-Fi*, *Wi-Fi to mobile handover*
   (Wi-Fi lemah → putus semua koneksi → 4G). Baris NETWORK menampilkan langkah yang sedang berjalan
   dan hitung mundurnya; CANCEL menghentikannya. Pengaturan Anda sendiri tidak diubah dan berlaku lagi
-  setelah selesai. Buat skenario sendiri di kolom di bawah daftar: `Commute = 4g:10, offline:5, cut,
-  3g:20` (key preset atau nama profil tersimpan, lalu detik; `cut` memutus semua koneksi). Nama yang
-  sama menggantikannya; ✕ (ketuk dua kali) menghapusnya.
+  setelah selesai. Buat skenario sendiri lewat **+ New scenario** di bawah daftar: beri nama,
+  pilih lama tiap langkah, lalu ketuk jaringan (atau *Cut connections*) sesuai urutan; UNDO menghapus
+  langkah terakhir. Nama yang sama menggantikannya; tombol tempat sampah (ketuk dua kali)
+  menghapusnya. Lewat adb langkah yang sama ditulis `4g:10,offline:5,cut`.
 - **IP version**: *IPv4 only* meniru jaringan tanpa IPv6: IPv6 dibuang dan query DNS AAAA dijawab
   kosong, untuk menguji apakah aplikasi tetap jalan di jaringan IPv4 saja. Baris NETWORK
   menampilkan *IPv4 only* selama aktif.
