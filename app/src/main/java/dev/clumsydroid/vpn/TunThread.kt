@@ -60,6 +60,11 @@ class TunThread(tun: ParcelFileDescriptor) : Thread("clumsy-tun") {
     /** Resets every open connection, as when the device changes network. */
     fun cutAll() = handler.resetAll()
 
+    /** Whether IPv6 goes out to the network, or is dropped with AAAA answered empty. */
+    var ipv6Upstream: Boolean
+        get() = handler.ipv6Upstream
+        set(v) { handler.ipv6Upstream = v }
+
     fun stopThread() {
         running = false
         interrupt()

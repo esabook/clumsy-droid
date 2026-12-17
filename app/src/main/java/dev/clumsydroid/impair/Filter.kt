@@ -1,5 +1,6 @@
 package dev.clumsydroid.impair
 
+import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -8,9 +9,9 @@ import java.util.concurrent.ConcurrentHashMap
  * Packets that do not match pass untouched. Always about the *remote* end: the destination of
  * outbound packets, the source of inbound ones.
  *
- *   tcp | udp | icmp           protocol; `tcp 443` and `udp 7000-7100` add a port
+ *   tcp | udp | icmp           protocol (icmp covers ICMPv6); `tcp 443` and `udp 7000-7100` add a port
  *   port 443 | port 7000-7100  remote port (a bare number or range means the same)
- *   ip 203.0.113.7 | ip 10.0.0.0/8   remote IPv4 address or CIDR (bare addresses work too)
+ *   ip 203.0.113.7 | ip 10.0.0.0/8   remote address or CIDR, IPv4 or IPv6 (bare ones work too)
  *   host example.com           that host and its subdomains, learned from DNS answers and TLS SNI
  *   not | and | or | ( )       also ! && ||; terms side by side mean and
  *
@@ -19,19 +20,31 @@ import java.util.concurrent.ConcurrentHashMap
 sealed interface Filter {
     fun matches(p: Packet): Boolean
 
-    /** The remote end of one packet. port is -1 for protocols without ports. */
-    class Packet(val protocol: Int, val ip: Int, val port: Int)
+    /** The remote end of one packet: 4 or 16 address bytes. port is -1 for protocols without ports. */
+    class Packet(val protocol: Int, val ip: ByteArray, val port: Int)
 
     class Proto(private val proto: Int) : Filter {
-        override fun matches(p: Packet) = p.protocol == proto
+        override fun matches(p: Packet) = p.protocol == proto ||
+            (proto == PacketInfo.PROTO_ICMP && p.protocol == PacketInfo.PROTO_ICMPV6)
     }
 
     class Port(private val from: Int, private val to: Int) : Filter {
         override fun matches(p: Packet) = p.port in from..to
     }
 
-    class Cidr(private val net: Int, private val mask: Int) : Filter {
-        override fun matches(p: Packet) = p.ip and mask == net
+    /** [net] is 4 or 16 bytes; only addresses of the same family match. */
+    class Cidr(private val net: ByteArray, private val bits: Int) : Filter {
+        override fun matches(p: Packet): Boolean {
+            if (p.ip.size != net.size) return false
+            var left = bits
+            var i = 0
+            while (left > 0) {
+                val mask = if (left >= 8) 0xFF else (0xFF shl (8 - left)) and 0xFF
+                if ((p.ip[i].toInt() xor net[i].toInt()) and mask != 0) return false
+                left -= 8; i++
+            }
+            return true
+        }
     }
 
     class Host(private val name: String) : Filter {
@@ -53,8 +66,6 @@ sealed interface Filter {
     class Error(message: String) : Exception(message)
 
     companion object {
-        private const val PROTO_ICMP = 1
-
         /** Parses [text]; throws [Error] with a short reason. Blank text is not a filter. */
         fun parse(text: String): Filter = Parser(tokens(text)).run()
 
@@ -68,11 +79,11 @@ sealed interface Filter {
         /** One space between tokens, lower case: the form stored and shown. */
         fun normalize(text: String) = tokens(text).joinToString(" ").replace("( ", "(").replace(" )", ")")
 
-        /** The remote end of an IPv4 packet in [dir], or null if it is not IPv4. */
+        /** The remote end of an IP packet in [dir], or null if it is not one. */
         fun remoteOf(b: ByteArray, dir: Direction): Packet? {
             val info = PacketInfo.parse(b) ?: return null
-            val ipAt = if (dir == Direction.OUTBOUND) 16 else 12
-            val ip = u32(b, ipAt)
+            val ipAt = if (dir == Direction.OUTBOUND) info.dstAt else info.srcAt
+            val ip = b.copyOfRange(ipAt, ipAt + info.addrLen)
             val hasPorts = (info.isTcp || info.isUdp) && b.size >= info.ipHeaderLen + 4
             val port = if (!hasPorts) -1 else u16(b, info.ipHeaderLen + if (dir == Direction.OUTBOUND) 2 else 0)
             return Packet(info.protocol, ip, port)
@@ -87,23 +98,51 @@ sealed interface Filter {
         internal fun u16(b: ByteArray, i: Int) = ((b[i].toInt() and 0xFF) shl 8) or (b[i + 1].toInt() and 0xFF)
         internal fun u32(b: ByteArray, i: Int) = (u16(b, i) shl 16) or u16(b, i + 2)
 
-        private fun ipv4(s: String): Int? {
+        internal fun ipv4(s: String): ByteArray? {
             val parts = s.split('.')
             if (parts.size != 4) return null
-            var v = 0
-            for (p in parts) {
-                val n = p.toIntOrNull()?.takeIf { it in 0..255 && p.length <= 3 } ?: return null
-                v = (v shl 8) or n
+            val v = ByteArray(4)
+            for ((i, p) in parts.withIndex()) {
+                v[i] = (p.toIntOrNull()?.takeIf { it in 0..255 && p.length <= 3 } ?: return null).toByte()
             }
             return v
         }
 
+        /** An IPv6 literal (`::` shorthand and a trailing dotted IPv4 allowed), without DNS. */
+        internal fun ipv6(s: String): ByteArray? {
+            if (!s.contains(':') || s.count { it == ':' } > 7 || s.indexOf("::") != s.lastIndexOf("::")) return null
+            val halves = s.split("::")
+            fun words(part: String): List<Int>? {
+                if (part.isEmpty()) return emptyList()
+                val out = mutableListOf<Int>()
+                val groups = part.split(':')
+                for ((i, g) in groups.withIndex()) {
+                    if (i == groups.lastIndex && g.contains('.')) {
+                        val v4 = ipv4(g) ?: return null
+                        out += ((v4[0].toInt() and 0xFF) shl 8) or (v4[1].toInt() and 0xFF)
+                        out += ((v4[2].toInt() and 0xFF) shl 8) or (v4[3].toInt() and 0xFF)
+                    } else {
+                        if (g.isEmpty() || g.length > 4) return null
+                        out += g.toIntOrNull(16) ?: return null
+                    }
+                }
+                return out
+            }
+            val head = words(halves[0]) ?: return null
+            val tail = (if (halves.size == 2) words(halves[1]) else emptyList()) ?: return null
+            val gap = 8 - head.size - tail.size
+            if ((halves.size == 1 && gap != 0) || (halves.size == 2 && gap < 1)) return null
+            val all = head + List(gap) { 0 } + tail
+            return ByteArray(16) { i -> (all[i / 2] shr (if (i % 2 == 0) 8 else 0)).toByte() }
+        }
+
         private fun cidr(s: String): Cidr? {
             val (addr, bits) = s.split('/').let { it[0] to it.getOrNull(1) }
-            val ip = ipv4(addr) ?: return null
-            val n = if (bits == null) 32 else bits.toIntOrNull()?.takeIf { it in 0..32 } ?: return null
-            val mask = if (n == 0) 0 else -1 shl (32 - n)
-            return Cidr(ip and mask, mask)
+            if (s.count { it == '/' } > 1) return null
+            val ip = ipv4(addr) ?: ipv6(addr) ?: return null
+            val max = ip.size * 8
+            val n = if (bits == null) max else bits.toIntOrNull()?.takeIf { it in 0..max } ?: return null
+            return Cidr(ip, n)
         }
 
         private fun portRange(s: String): Port? {
@@ -164,7 +203,7 @@ sealed interface Filter {
             val w = next() ?: throw Error("filter ends too early")
             return when (w) {
                 "tcp", "udp", "icmp" -> {
-                    val proto = Proto(when (w) { "tcp" -> PacketInfo.PROTO_TCP; "udp" -> PacketInfo.PROTO_UDP; else -> PROTO_ICMP })
+                    val proto = Proto(when (w) { "tcp" -> PacketInfo.PROTO_TCP; "udp" -> PacketInfo.PROTO_UDP; else -> PacketInfo.PROTO_ICMP })
                     // `tcp 443`: a port right after the protocol
                     val port = peek()?.let { portRange(it) }
                     if (port != null && w != "icmp") { i++; And(proto, port) } else proto
@@ -175,7 +214,7 @@ sealed interface Filter {
                 }
                 "ip" -> {
                     val v = next() ?: throw Error("ip needs an address")
-                    cidr(v) ?: throw Error("bad IPv4 address '$v'")
+                    cidr(v) ?: throw Error("bad IP address '$v'")
                 }
                 "host" -> {
                     val v = next() ?: throw Error("host needs a name")
@@ -212,16 +251,17 @@ object FilterPresets {
 }
 
 /**
- * Remote IPv4 address → host names, learned from what passes through the tunnel: DNS answers
- * (the name asked, CNAMEs on the way, and the A records) and the SNI of TLS ClientHellos.
+ * Remote address → host names, learned from what passes through the tunnel: DNS answers (the
+ * name asked, CNAMEs on the way, and the A and AAAA records) and the SNI of TLS ClientHellos.
  * Apps that resolve over their own DNS-over-HTTPS still show up through SNI.
  */
 object Hosts {
     private const val MAX = 4096
-    private val names = ConcurrentHashMap<Int, Set<String>>()
+    /** Keyed by the address bytes (a ByteBuffer compares by content). */
+    private val names = ConcurrentHashMap<ByteBuffer, Set<String>>()
     private val recent = LinkedHashSet<String>()
 
-    fun namesOf(ip: Int): Set<String> = names[ip].orEmpty()
+    fun namesOf(ip: ByteArray): Set<String> = names[ByteBuffer.wrap(ip)].orEmpty()
 
     /** Host names the target asked for (DNS questions, SNI), most recent first. */
     fun recent(limit: Int = 12): List<String> = synchronized(recent) { recent.toList().asReversed().take(limit) }
@@ -241,10 +281,10 @@ object Hosts {
         }
     }
 
-    fun learn(ip: Int, hosts: Collection<String>) {
+    fun learn(ip: ByteArray, hosts: Collection<String>) {
         if (hosts.isEmpty()) return
         if (names.size > MAX) names.clear()
-        names.merge(ip, hosts.map { it.lowercase().removeSuffix(".") }.toSet()) { a, b -> if (b.all(a::contains)) a else a + b }
+        names.merge(ByteBuffer.wrap(ip.copyOf()), hosts.map { it.lowercase().removeSuffix(".") }.toSet()) { a, b -> if (b.all(a::contains)) a else a + b }
     }
 
     /** Looks at one packet before it is filtered. Cheap for everything but DNS answers and ClientHellos. */
@@ -256,14 +296,16 @@ object Hosts {
             if (dir == Direction.INBOUND && info.isUdp && Filter.u16(b, l4) == 53) {
                 dnsAnswers(b, info.payloadOffset, info.totalLen)
             } else if (dir == Direction.OUTBOUND && info.isTcp && b[info.payloadOffset].toInt() == 0x16) {
-                sni(b, info.payloadOffset, info.totalLen)?.let { learn(Filter.u32(b, 16), listOf(it)); seen(it) }
+                sni(b, info.payloadOffset, info.totalLen)?.let {
+                    learn(b.copyOfRange(info.dstAt, info.dstAt + info.addrLen), listOf(it)); seen(it)
+                }
             }
         } catch (_: IndexOutOfBoundsException) {
             // truncated or not what it looked like
         }
     }
 
-    /** Parses a DNS response and learns every A record under the question and CNAME names. */
+    /** Parses a DNS response and learns every A and AAAA record under the question and CNAME names. */
     fun dnsAnswers(b: ByteArray, start: Int, end: Int) {
         if (end - start < 12) return
         val flags = Filter.u16(b, start + 2)
@@ -278,7 +320,7 @@ object Hosts {
             p = after + 4
         }
         val asked = related.toList()
-        val ips = mutableListOf<Int>()
+        val ips = mutableListOf<ByteArray>()
         repeat(an) {
             val (name, after) = readName(b, start, p, end)
             val type = Filter.u16(b, after)
@@ -287,7 +329,7 @@ object Hosts {
             if (rdata + len > end) return@repeat
             related += name
             when {
-                type == 1 && len == 4 -> ips += Filter.u32(b, rdata)
+                type == 1 && len == 4 || type == 28 && len == 16 -> ips += b.copyOfRange(rdata, rdata + len)
                 type == 5 -> related += readName(b, start, rdata, end).first
             }
             p = rdata + len

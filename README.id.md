@@ -286,6 +286,11 @@ adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a scenario --es scen
 adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a scenario --es steps "4g:10,offline:5,cut,3g:20"
 adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a cancel
 adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a cut      # reset semua koneksi terbuka sekarang
+
+# Rekam paket; status menampilkan file-nya di "capture"
+adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a capture
+adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a capture-stop
+adb exec-out run-as dev.clumsydroid cat files/captures/<file>.pcap > app.pcap
 ```
 
 Balasan ada di `data=` sebagai JSON: `{"ok":true,"action":...,"status":{...}}` atau
@@ -352,7 +357,7 @@ Saat Clumsy berhenti, traffic kembali normal, bukan terblokir.
 Cek dulu apakah ada fungsi dengan Chance 100%, Bandwidth yang sangat kecil, atau Set TCP RST
 yang tinggi. Tekan Pause di notifikasi atau panel: jika aplikasinya langsung normal, penyebabnya
 adalah pengaturan gangguan. Jika tetap tidak bisa, kemungkinan aplikasinya memakai sesuatu yang
-belum didukung (lihat [Batasan](#batasan)), misalnya IPv6-only atau UDP P2P.
+belum didukung (lihat [Batasan](#batasan)), misalnya UDP P2P.
 
 **Apakah perlu root atau perubahan di aplikasi yang diuji?**
 Tidak. Clumsy hanya memakai izin VPN biasa, dan aplikasi yang diuji tidak perlu diubah.
@@ -382,8 +387,10 @@ app ◄── TUN ◄── pipeline Inbound  ◄──┘
 
 ### Batasan
 
-- Hanya IPv4. IPv6 ikut dirutekan lalu dibuang, dan query DNS AAAA dijawab kosong supaya aplikasi
-  memakai IPv4. *Private DNS* (DoT) melewati filter ini, jadi sebaiknya dimatikan saat pengujian.
+- IPv4 dan IPv6. Jika jaringan tidak punya IPv6, IPv6 ikut dirutekan lalu dibuang, dan query DNS
+  AAAA dijawab kosong supaya aplikasi langsung memakai IPv4. *Private DNS* (DoT) melewati jawaban
+  AAAA kosong ini, jadi pada jaringan seperti itu sebaiknya dimatikan saat pengujian. Fragmen IPv6
+  dan IPsec dibuang.
 - UDP: satu socket per tujuan. Game client-server dan QUIC jalan; P2P/NAT hole-punching dan datagram
   yang terfragmentasi (lebih besar dari MTU 1500) belum didukung.
 - RST yang disuntikkan ke arah inbound tidak menutup socket upstream (dibiarkan sampai server menutupnya).

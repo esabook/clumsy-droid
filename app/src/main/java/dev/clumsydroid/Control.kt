@@ -17,6 +17,7 @@ import dev.clumsydroid.impair.ControlArgs
  *   adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a set --es lag 300 --es drop 5
  *   adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a status
  *   adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a pause    # or resume
+ *   adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a capture  # pcap; capture-stop ends it
  *
  *   # start / stop the VPN (needs an activity: Android blocks starting it from the background)
  *   adb shell am start -n dev.clumsydroid/.ControlActivity -a start --es target com.example.app
@@ -77,11 +78,16 @@ object Control {
             }
             "cancel" -> dev.clumsydroid.impair.ScenarioRunner.cancel()
             "cut" -> if (!ClumsyVpnService.cutAll()) return fail("cut needs the VPN running")
+            "capture" -> {
+                if (!ClumsyVpnService.running.value) return fail("capture needs the VPN running")
+                if (dev.clumsydroid.impair.Capture.state.value == null) dev.clumsydroid.impair.Capture.start(context.filesDir)
+            }
+            "capture-stop" -> dev.clumsydroid.impair.Capture.stop()
             "stop" -> {
                 if (!canStart) return fail("stop needs: am start -n dev.clumsydroid/.ControlActivity -a stop")
                 ClumsyVpnService.stop(context)
             }
-            else -> return fail("unknown action '$action': use set, status, pause, resume, scenario, cancel, cut, start or stop")
+            else -> return fail("unknown action '$action': use set, status, pause, resume, scenario, cancel, cut, capture, capture-stop, start or stop")
         }
         // A start/stop takes effect asynchronously; "running" reports the state before it.
         val status = ControlArgs.status(ClumsyVpnService.running.value, Settings.target.value,

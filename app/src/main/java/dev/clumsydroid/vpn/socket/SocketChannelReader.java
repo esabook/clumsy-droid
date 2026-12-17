@@ -6,7 +6,7 @@ import android.util.Log;
 
 import dev.clumsydroid.vpn.Connection;
 import dev.clumsydroid.vpn.TagKt;
-import dev.clumsydroid.vpn.transport.protocol.IP4Header;
+import dev.clumsydroid.vpn.transport.protocol.IPHeader;
 import dev.clumsydroid.vpn.transport.protocol.TCPHeader;
 import dev.clumsydroid.vpn.transport.protocol.TCPPacketFactory;
 import dev.clumsydroid.vpn.transport.protocol.UDPPacketFactory;
@@ -136,7 +136,7 @@ class SocketChannelReader {
             Log.d(TAG, "no data for vpn client");
         }
 
-        IP4Header ipHeader = connection.getLastIpHeader();
+        IPHeader ipHeader = connection.getLastIpHeader();
         TCPHeader tcpheader = connection.getLastTcpHeader();
         // TODO What does 60 mean?
         int max = connection.getMaxSegmentSize() - 60;
@@ -164,7 +164,7 @@ class SocketChannelReader {
     }
 
     private void sendFin(Connection connection) {
-        final IP4Header ipHeader = connection.getLastIpHeader();
+        final IPHeader ipHeader = connection.getLastIpHeader();
         final TCPHeader tcpheader = connection.getLastTcpHeader();
         final byte[] data = TCPPacketFactory.INSTANCE.createFinData(ipHeader, tcpheader,
                 connection.getRecSequence(), connection.getSendNext(),

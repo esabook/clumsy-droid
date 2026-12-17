@@ -27,9 +27,9 @@ Use parentheses for anything else.
 
 | Syntax | Meaning |
 |---|---|
-| `tcp`, `udp`, `icmp` | Protocol. `tcp 443` and `udp 7000-7100` add a port as well |
+| `tcp`, `udp`, `icmp` | Protocol (`icmp` includes ICMPv6). `tcp 443` and `udp 7000-7100` add a port as well |
 | `port 443`, `port 7000-7100`, or just a number | Remote port, single or range |
-| `ip 203.0.113.7`, `ip 10.0.0.0/8`, or just an address | Remote IPv4 address or CIDR |
+| `ip 203.0.113.7`, `ip 10.0.0.0/8`, `ip 2001:db8::/32`, or just an address | Remote IPv4 or IPv6 address or CIDR (an IPv4 range never matches IPv6, and the reverse) |
 | `host example.com` | That host and all its subdomains. `*.example.com` also works |
 | `not`, `and`, `or`, `( )` | Logic. Also written `!`, `&&`, `\|\|` |
 

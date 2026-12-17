@@ -11,7 +11,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 
 class FilterTest {
 
-    private fun ip(s: String) = s.split('.').fold(0) { a, p -> (a shl 8) or p.toInt() }
+    private fun ip(s: String) = Filter.ipv4(s) ?: Filter.ipv6(s)!!
     private fun pkt(proto: Int, ip: String, port: Int = -1) = Filter.Packet(proto, ip(ip), port)
     private fun m(expr: String, p: Filter.Packet) = Filter.parse(expr).matches(p)
 

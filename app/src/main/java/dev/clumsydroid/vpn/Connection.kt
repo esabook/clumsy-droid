@@ -2,12 +2,12 @@ package dev.clumsydroid.vpn
 
 import android.util.Log
 import dev.clumsydroid.vpn.socket.CloseableConnection
-import dev.clumsydroid.vpn.transport.protocol.IP4Header
+import dev.clumsydroid.vpn.transport.protocol.IPHeader
 import dev.clumsydroid.vpn.transport.protocol.TCPHeader
 import dev.clumsydroid.vpn.transport.protocol.UDPHeader
-import dev.clumsydroid.vpn.util.PacketUtil
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.net.InetAddress
 import java.nio.ByteBuffer
 import java.nio.channels.SelectionKey
 import java.nio.channels.spi.AbstractSelectableChannel
@@ -15,8 +15,8 @@ import kotlin.concurrent.Volatile
 
 class Connection(
     val protocol: Protocol,
-    val sourceIp: Int, val sourcePort: Int,
-    val destinationIp: Int, val destinationPort: Int,
+    val sourceIp: InetAddress, val sourcePort: Int,
+    val destinationIp: InetAddress, val destinationPort: Int,
     private val connectionCloser: CloseableConnection
 ) {
 
@@ -40,7 +40,7 @@ class Connection(
     var isConnected = false
 
     //从客户端接收的最后一个数据包
-    var lastIpHeader: IP4Header? = null
+    var lastIpHeader: IPHeader? = null
     var lastTcpHeader: TCPHeader? = null
     var lastUdpHeader: UDPHeader? = null
 
@@ -75,10 +75,10 @@ class Connection(
 
     companion object {
         fun getConnectionKey(
-            protocol: Protocol, destIp: Int, destPort: Int, sourceIp: Int, sourcePort: Int
+            protocol: Protocol, destIp: InetAddress, destPort: Int, sourceIp: InetAddress, sourcePort: Int
         ): String {
-            return protocol.name + "|" + PacketUtil.intToIPAddress(sourceIp) + ":" + sourcePort +
-                    "->" + PacketUtil.intToIPAddress(destIp) + ":" + destPort
+            return protocol.name + "|" + sourceIp.hostAddress + ":" + sourcePort +
+                    "->" + destIp.hostAddress + ":" + destPort
         }
     }
 
@@ -178,9 +178,9 @@ class Connection(
     override fun toString(): String {
        return "Connection{" +
                     "protocol=" + protocol +
-                    ", sourceIp=" + PacketUtil.intToIPAddress(sourceIp) +
+                    ", sourceIp=" + sourceIp.hostAddress +
                     ", sourcePort=" + sourcePort +
-                    ", destinationIp=" + PacketUtil.intToIPAddress(destinationIp) +
+                    ", destinationIp=" + destinationIp.hostAddress +
                     ", destinationPort=" + destinationPort +
                     '}'
     }

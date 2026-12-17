@@ -133,6 +133,10 @@ object ControlArgs {
             org.json.JSONObject().put("name", s.name).put("step", s.index + 1).put("of", s.total).put("now", s.step)
                 .put("remaining_s", ((s.stepEndsAt - System.currentTimeMillis()).coerceAtLeast(0) + 999) / 1000)
         } ?: org.json.JSONObject.NULL)
+        // the file being recorded, readable with: adb exec-out run-as dev.clumsydroid cat files/captures/<name>
+        o.put("capture", Capture.state.value?.let { r ->
+            org.json.JSONObject().put("file", "files/captures/" + r.file.name).put("packets", r.packets).put("bytes", r.bytes)
+        } ?: org.json.JSONObject.NULL)
         o.put("config", org.json.JSONObject(cfg.toJson()))
         val hits = org.json.JSONObject()
         Fn.entries.forEach { hits.put(it.name.lowercase(), Impairer.hits.get(it.ordinal)) }

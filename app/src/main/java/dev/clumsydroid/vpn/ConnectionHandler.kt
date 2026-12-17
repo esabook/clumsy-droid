@@ -6,7 +6,8 @@
  *    corrupted the stream once segments were dropped or reordered on purpose);
  *  - pure ACKs no longer move the receive sequence;
  *  - RST is handled before any other flag, and aborts the upstream socket with an RST too;
- *  - DNS AAAA queries are answered empty so apps stay on IPv4, which this stack handles.
+ *  - IPv6 as well as IPv4; when the network has no IPv6, IPv6 packets are dropped and DNS
+ *    AAAA queries are answered empty, so apps go straight to IPv4.
  */
 package dev.clumsydroid.vpn
 
@@ -16,13 +17,13 @@ import dev.clumsydroid.vpn.socket.ClientPacketWriter
 import dev.clumsydroid.vpn.socket.SocketNIODataService
 import dev.clumsydroid.vpn.transport.icmp.ICMPPacket
 import dev.clumsydroid.vpn.transport.icmp.ICMPPacketFactory
-import dev.clumsydroid.vpn.transport.protocol.IP4Header
+import dev.clumsydroid.vpn.transport.protocol.IPHeader
 import dev.clumsydroid.vpn.transport.protocol.IPPacketFactory
 import dev.clumsydroid.vpn.transport.protocol.TCPHeader
 import dev.clumsydroid.vpn.transport.protocol.TCPPacketFactory
 import dev.clumsydroid.vpn.transport.protocol.UDPHeader
 import dev.clumsydroid.vpn.transport.protocol.UDPPacketFactory
-import dev.clumsydroid.vpn.util.PacketUtil.intToIPAddress
+import dev.clumsydroid.vpn.util.PacketUtil
 import java.io.IOException
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -43,9 +44,28 @@ class ConnectionHandler(
     companion object {
         private const val TAG = "ConnectionHandler"
 
+        /** The ICMPv6 echo reply (type 129) to [request], the ICMPv6 message from the client. */
+        fun echoReplyV6(ipHeader: IPHeader, request: ByteArray): ByteArray {
+            val ip = ipHeader.copy()
+            ip.flip()
+            ip.timeToLive = 64
+            ip.totalLength = IPHeader.IPV6_HEADER_SIZE + request.size
+            val icmp = request.copyOf()
+            icmp[0] = 129.toByte()
+            icmp[1] = 0
+            icmp[2] = 0
+            icmp[3] = 0
+            PacketUtil.transportChecksum(icmp, 0, icmp.size, ip.sourceIP, ip.destinationIP, 58).copyInto(icmp, 2)
+            return ip.toBytes() + icmp
+        }
+
         /** Signed distance between two 32-bit TCP sequence numbers, wrap-around safe. */
         fun seqDiff(a: Long, b: Long): Int = (a - b).toInt()
     }
+
+    /** Whether the network under the tunnel has IPv6; see ClumsyVpnService. */
+    @Volatile
+    var ipv6Upstream = false
 
     private val pingThreadPool: ExecutorService = ThreadPoolExecutor(
         1, 20, 60L, TimeUnit.SECONDS, SynchronousQueue(), ThreadPoolExecutor.DiscardPolicy()
@@ -54,12 +74,14 @@ class ConnectionHandler(
     @Throws(IOException::class)
     fun handlePacket(stream: ByteBuffer) {
         stream.rewind()
-        // IPv6 and malformed packets return null and are dropped; see ClumsyVpnService.
-        val ipHeader = IPPacketFactory.createIP4Header(stream) ?: return
-        when (ipHeader.protocol.toInt()) {
+        // Malformed packets, IPv6 fragments and IPsec return null and are dropped.
+        val ipHeader = IPPacketFactory.createIPHeader(stream) ?: return
+        if (ipHeader.isV6 && !ipv6Upstream) return
+        when (ipHeader.protocol) {
             6 -> handleTCPPacket(stream, ipHeader)
             17 -> handleUDPPacket(stream, ipHeader)
-            1 -> handleICMPPacket(stream, ipHeader)
+            1 -> if (!ipHeader.isV6) handleICMPPacket(stream, ipHeader)
+            58 -> if (ipHeader.isV6) handleICMPv6Packet(stream, ipHeader)
             else -> Log.w(TAG, "Unsupported IP protocol: " + ipHeader.protocol)
         }
     }
@@ -67,20 +89,20 @@ class ConnectionHandler(
     // ---------------------------------------------------------------- UDP
 
     @Throws(IOException::class)
-    private fun handleUDPPacket(clientPacketData: ByteBuffer, ipHeader: IP4Header) {
+    private fun handleUDPPacket(clientPacketData: ByteBuffer, ipHeader: IPHeader) {
         val udpHeader = UDPPacketFactory.createUDPHeader(clientPacketData)
-        if (udpHeader.destinationPort == 53 && answerAaaaEmpty(clientPacketData, ipHeader, udpHeader)) {
+        if (!ipv6Upstream && udpHeader.destinationPort == 53 && answerAaaaEmpty(clientPacketData, ipHeader, udpHeader)) {
             return
         }
         var connection = manager.getConnection(
-            Protocol.UDP, ipHeader.destinationIP, udpHeader.destinationPort,
-            ipHeader.sourceIP, udpHeader.sourcePort
+            Protocol.UDP, ipHeader.destination, udpHeader.destinationPort,
+            ipHeader.source, udpHeader.sourcePort
         )
         val newSession = connection == null
         if (connection == null) {
             connection = manager.createUDPConnection(
-                ipHeader.destinationIP, udpHeader.destinationPort,
-                ipHeader.sourceIP, udpHeader.sourcePort
+                ipHeader.destination, udpHeader.destinationPort,
+                ipHeader.source, udpHeader.sourcePort
             )
         }
         synchronized(connection) {
@@ -97,9 +119,9 @@ class ConnectionHandler(
 
     /**
      * Answers a plain DNS query for AAAA records with an empty NOERROR reply, so apps never
-     * try IPv6 addresses (IPv6 is routed into the tunnel and dropped there).
+     * try IPv6 addresses. Only when the network has no IPv6 (IPv6 is then dropped).
      */
-    private fun answerAaaaEmpty(payload: ByteBuffer, ip: IP4Header, udp: UDPHeader): Boolean {
+    private fun answerAaaaEmpty(payload: ByteBuffer, ip: IPHeader, udp: UDPHeader): Boolean {
         val start = payload.position()
         val len = payload.limit() - start
         if (len < 17) return false
@@ -130,11 +152,11 @@ class ConnectionHandler(
     // ---------------------------------------------------------------- TCP
 
     @Throws(IOException::class)
-    private fun handleTCPPacket(clientPacketData: ByteBuffer, ip4Header: IP4Header) {
+    private fun handleTCPPacket(clientPacketData: ByteBuffer, ip4Header: IPHeader) {
         val tcpHeader = TCPPacketFactory.createTCPHeader(clientPacketData)
         val dataLength = clientPacketData.limit() - clientPacketData.position()
-        val sourceIP = ip4Header.sourceIP
-        val destinationIP = ip4Header.destinationIP
+        val sourceIP = ip4Header.source
+        val destinationIP = ip4Header.destination
         val sourcePort = tcpHeader.getSourcePort()
         val destinationPort = tcpHeader.getDestinationPort()
 
@@ -207,28 +229,28 @@ class ConnectionHandler(
         }
     }
 
-    private fun initConnect(destinationIP: Int, destinationPort: Int, connection: Connection) {
+    private fun initConnect(destinationIP: InetAddress, destinationPort: Int, connection: Connection) {
         if (connection.isInitConnect) return
         connection.isInitConnect = true
         try {
             val channel = connection.channel as SocketChannel
             connection.isConnected =
-                channel.connect(InetSocketAddress(intToIPAddress(destinationIP), destinationPort))
+                channel.connect(InetSocketAddress(destinationIP, destinationPort))
             nioService.registerSession(connection)
         } catch (e: Exception) {
-            Log.w(TAG, "Failed to connect to ${intToIPAddress(destinationIP)}:$destinationPort", e)
+            Log.w(TAG, "Failed to connect to ${destinationIP.hostAddress}:$destinationPort", e)
         }
     }
 
-    private fun sendRstPacket(ip: IP4Header, tcp: TCPHeader, dataLength: Int) {
+    private fun sendRstPacket(ip: IPHeader, tcp: TCPHeader, dataLength: Int) {
         writer.write(TCPPacketFactory.createRstData(ip, tcp, dataLength))
     }
 
-    private fun sendLastAck(ip: IP4Header, tcp: TCPHeader) {
+    private fun sendLastAck(ip: IPHeader, tcp: TCPHeader) {
         writer.write(TCPPacketFactory.createResponseAckData(ip, tcp, tcp.sequenceNumber + 1))
     }
 
-    private fun ackFinAck(ip: IP4Header, tcp: TCPHeader, connection: Connection?) {
+    private fun ackFinAck(ip: IPHeader, tcp: TCPHeader, connection: Connection?) {
         val data = TCPPacketFactory.createFinAckData(
             ip, tcp, tcp.sequenceNumber + 1, tcp.ackNumber, isFin = true, isAck = true
         )
@@ -239,7 +261,7 @@ class ConnectionHandler(
         }
     }
 
-    private fun sendFinAck(ip: IP4Header, tcp: TCPHeader, connection: Connection) {
+    private fun sendFinAck(ip: IPHeader, tcp: TCPHeader, connection: Connection) {
         val seq = tcp.ackNumber
         writer.write(
             TCPPacketFactory.createFinAckData(ip, tcp, tcp.sequenceNumber, seq, isFin = true, isAck = false)
@@ -256,7 +278,7 @@ class ConnectionHandler(
         nioService.refreshSelect(connection)
     }
 
-    private fun sendAck(ipHeader: IP4Header, tcpHeader: TCPHeader, accepted: Int, connection: Connection) {
+    private fun sendAck(ipHeader: IPHeader, tcpHeader: TCPHeader, accepted: Int, connection: Connection) {
         val ackNumber = connection.recSequence + accepted
         connection.recSequence = ackNumber
         writer.write(TCPPacketFactory.createResponseAckData(ipHeader, tcpHeader, ackNumber))
@@ -305,9 +327,9 @@ class ConnectionHandler(
     }
 
     /** Client sent RST: drop the session and reset the upstream socket as well. */
-    private fun resetTCPConnection(ip: IP4Header, tcp: TCPHeader) {
+    private fun resetTCPConnection(ip: IPHeader, tcp: TCPHeader) {
         val session = manager.getConnection(
-            Protocol.TCP, ip.destinationIP, tcp.getDestinationPort(), ip.sourceIP, tcp.getSourcePort()
+            Protocol.TCP, ip.destination, tcp.getDestinationPort(), ip.source, tcp.getSourcePort()
         ) ?: return
         synchronized(session) {
             session.isAbortingConnection = true
@@ -321,13 +343,13 @@ class ConnectionHandler(
     }
 
     @Throws(IOException::class)
-    private fun replySynAck(ipHeader: IP4Header, tcpHeader: TCPHeader) {
+    private fun replySynAck(ipHeader: IPHeader, tcpHeader: TCPHeader) {
         ipHeader.identification = 0
         val packet = TCPPacketFactory.createSynAckPacketData(ipHeader, tcpHeader)
         val tcpTransport = packet.transportHeader as TCPHeader
         val connection = manager.createTCPConnection(
-            ipHeader.destinationIP, tcpHeader.getDestinationPort(),
-            ipHeader.sourceIP, tcpHeader.getSourcePort()
+            ipHeader.destination, tcpHeader.getDestinationPort(),
+            ipHeader.source, tcpHeader.getSourcePort()
         )
         if (connection.lastIpHeader != null) {
             // Retransmitted or duplicated SYN for a session we already know.
@@ -347,19 +369,33 @@ class ConnectionHandler(
 
     // ---------------------------------------------------------------- ICMP
 
-    private fun handleICMPPacket(clientPacketData: ByteBuffer, ipHeader: IP4Header) {
+    private fun handleICMPPacket(clientPacketData: ByteBuffer, ipHeader: IPHeader) {
         val requestPacket = ICMPPacketFactory.parseICMPPacket(clientPacketData)
         if (requestPacket.type != ICMPPacket.ECHO_REQUEST_TYPE) return
         pingThreadPool.execute {
             try {
-                if (!InetAddress.getByName(intToIPAddress(ipHeader.destinationIP)).isReachable(10000)) return@execute
+                if (!ipHeader.destination.isReachable(10000)) return@execute
                 val response = ICMPPacketFactory.buildSuccessPacket(requestPacket)
-                val destination = ipHeader.destinationIP
-                ipHeader.destinationIP = ipHeader.sourceIP
-                ipHeader.sourceIP = destination
+                ipHeader.flip()
                 writer.write(ICMPPacketFactory.packetToBuffer(ipHeader, response))
             } catch (e: Exception) {
                 Log.w(TAG, "ICMP failed: " + e.message)
+            }
+        }
+    }
+
+    /** ICMPv6 echo request: answered with an echo reply when the destination answers one. */
+    private fun handleICMPv6Packet(clientPacketData: ByteBuffer, ipHeader: IPHeader) {
+        val start = clientPacketData.position()
+        val len = clientPacketData.limit() - start
+        if (len < 8 || clientPacketData.get(start).toInt() and 0xFF != 128) return
+        val request = ByteArray(len).also { clientPacketData.get(it) }
+        pingThreadPool.execute {
+            try {
+                if (!ipHeader.destination.isReachable(10000)) return@execute
+                writer.write(echoReplyV6(ipHeader, request))
+            } catch (e: Exception) {
+                Log.w(TAG, "ICMPv6 failed: " + e.message)
             }
         }
     }

@@ -37,6 +37,11 @@ adb shell am broadcast -n $C/.ControlReceiver -a scenario --es scenario elevator
 adb shell am broadcast -n $C/.ControlReceiver -a scenario --es steps "4g:10,offline:5,cut,3g:20" --es name Commute
 adb shell am broadcast -n $C/.ControlReceiver -a cancel    # stop the running scenario
 adb shell am broadcast -n $C/.ControlReceiver -a cut       # TCP reset on every open connection, now
+
+# Packet capture (pcap, raw IP) to inspect what the app sent and received
+adb shell am broadcast -n $C/.ControlReceiver -a capture        # status "capture": {"file",...}
+adb shell am broadcast -n $C/.ControlReceiver -a capture-stop
+adb exec-out run-as dev.clumsydroid cat files/captures/<file>.pcap > app.pcap
 adb shell am start -n $C/.ControlActivity -a stop          # always stop when done
 ```
 
@@ -109,6 +114,7 @@ adb shell am broadcast -n $C/.ControlReceiver -a set --es filter "'udp and not p
 - `status` has `"profile"`: the preset key (or saved profile name) the config matches, or `"custom"`;
   and `"scenario"`: `null`, or `{"name","step","of","now","remaining_s"}` while one runs. During a
   scenario, `config` still shows your own settings; the step's preset is what is applied.
+- `status` has `"capture"`: `null`, or `{"file","packets","bytes"}` while recording.
 - `steps` accepts preset keys and saved profile names (`<name>:<seconds>`, decimals allowed) and `cut`.
 
 ## 6. Gotchas
@@ -117,8 +123,8 @@ adb shell am broadcast -n $C/.ControlReceiver -a set --es filter "'udp and not p
   up to much more than the configured value.
 - Only one VPN may run per device: another VPN app revokes Clumsy (traffic returns to normal).
   For parallel agents, give each its own emulator/device; the config is global per device.
-- IPv4 only (IPv6 is blocked so apps fall back to IPv4). Turn off Android *Private DNS* while
-  testing. UDP P2P/hole punching and fragmented UDP are not supported.
+- IPv4 and IPv6. On a network without IPv6, IPv6 is blocked and AAAA answered empty so apps use
+  IPv4; there, turn off Android *Private DNS* while testing. UDP P2P/hole punching and fragmented UDP are not supported.
 - Inbound TCP "drops" are delivered late (after a retransmit-like delay) rather than lost; the
   app sees the same effect. Outbound and UDP drops are real.
 - Connections opened before `start` have no host name for `host` filters: restart the app under

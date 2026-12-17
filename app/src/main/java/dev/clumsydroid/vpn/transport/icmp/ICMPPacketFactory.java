@@ -3,7 +3,7 @@ package dev.clumsydroid.vpn.transport.icmp;
 
 import androidx.annotation.NonNull;
 
-import dev.clumsydroid.vpn.transport.protocol.IP4Header;
+import dev.clumsydroid.vpn.transport.protocol.IPHeader;
 import dev.clumsydroid.vpn.util.PacketUtil;
 
 import java.io.ByteArrayOutputStream;
@@ -37,7 +37,7 @@ public class ICMPPacketFactory {
         );
     }
 
-    public static byte[] packetToBuffer(IP4Header ipHeader, ICMPPacket packet) {
+    public static byte[] packetToBuffer(IPHeader ipHeader, ICMPPacket packet) {
         byte[] ipData = ipHeader.toBytes();
 
         ByteArrayOutputStream icmpDataBuffer = new ByteArrayOutputStream();

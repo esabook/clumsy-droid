@@ -2,7 +2,6 @@ package dev.clumsydroid.vpn.util
 
 import android.util.Log
 import dev.clumsydroid.vpn.formatTag
-import dev.clumsydroid.vpn.transport.protocol.IP4Header
 import dev.clumsydroid.vpn.transport.protocol.TCPHeader
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -56,44 +55,12 @@ object PacketUtil {
     }
 
     /**
-     * validate TCP header checksum
-     *
-     * @param source      Source Port
-     * @param destination Destination Port
-     * @param data        Payload
-     * @param tcpLength   TCP Header length
-     * @return boolean
-     */
-    fun isValidTCPChecksum(
-        source: Int, destination: Int,
-        data: ByteArray, tcpLength: Short, tcpOffset: Int
-    ): Boolean {
-        var buffersize = tcpLength + 12
-        var isodd = false
-        if (buffersize % 2 != 0) {
-            buffersize++
-            isodd = true
-        }
-        val buffer = ByteBuffer.allocate(buffersize)
-        buffer.putInt(source)
-        buffer.putInt(destination)
-        buffer.put(0.toByte()) //reserved => 0
-        buffer.put(6.toByte()) //TCP protocol => 6
-        buffer.putShort(tcpLength)
-        buffer.put(data, tcpOffset, tcpLength.toInt())
-        if (isodd) {
-            buffer.put(0.toByte())
-        }
-        return isValidIPChecksum(buffer.array(), buffersize)
-    }
-
-    /**
      * validate IP Header checksum
      *
      * @param data byte stream
      * @return boolean
      */
-    private fun isValidIPChecksum(data: ByteArray, length: Int): Boolean {
+    fun isValidIPChecksum(data: ByteArray, length: Int): Boolean {
         var start = 0
         var sum = 0
         while (start < length) {
@@ -132,94 +99,28 @@ object PacketUtil {
         return checksum
     }
 
-    fun calculateTCPHeaderChecksum(
-        data: ByteArray,
-        offset: Int,
-        tcplength: Int,
-        destip: Int,
-        sourceip: Int
+    /**
+     * TCP, UDP or ICMPv6 checksum of [length] bytes at [offset] (checksum field zeroed), over the
+     * IPv4 or IPv6 pseudo-header. Both sum to the same words: addresses, protocol, length.
+     */
+    fun transportChecksum(
+        data: ByteArray, offset: Int, length: Int, source: ByteArray, destination: ByteArray, protocol: Int,
     ): ByteArray {
-        var buffersize = tcplength + 12
-        var odd = false
-        if (buffersize % 2 != 0) {
-            buffersize++
-            odd = true
+        var sum = 0L
+        for (addr in arrayOf(source, destination)) {
+            var i = 0
+            while (i + 1 < addr.size) { sum += getNetworkInt(addr, i, 2); i += 2 }
         }
-        val buffer = ByteBuffer.allocate(buffersize)
-        buffer.order(ByteOrder.BIG_ENDIAN)
-
-        //create virtual header
-        buffer.putInt(sourceip)
-        buffer.putInt(destip)
-        buffer.put(0.toByte()) //reserved => 0
-        buffer.put(6.toByte()) //tcp protocol => 6
-        buffer.putShort(tcplength.toShort())
-
-        //add actual header + data
-        buffer.put(data, offset, tcplength)
-
-        //padding last byte to zero
-        if (odd) {
-            buffer.put(0.toByte())
-        }
-        val tcparray = buffer.array()
-        return calculateChecksum(tcparray, 0, buffersize)
-    }
-
-    fun intToIPAddress(addressInt: Int): String {
-        return (addressInt ushr 24 and 0x000000FF).toString() + "." +
-                (addressInt ushr 16 and 0x000000FF) + "." +
-                (addressInt ushr 8 and 0x000000FF) + "." +
-                (addressInt and 0x000000FF)
-    }
-
-    fun getOutput(
-        ipHeader: IP4Header, tcpheader: TCPHeader,
-        packetData: ByteArray
-    ): String {
-        val tcpLength = (packetData.size -
-                ipHeader.getIPHeaderLength()).toShort()
-        val isValidChecksum = isValidTCPChecksum(
-            ipHeader.sourceIP, ipHeader.destinationIP,
-            packetData, tcpLength, ipHeader.getIPHeaderLength()
-        )
-        val isValidIPChecksum = isValidIPChecksum(
-            packetData,
-            ipHeader.getIPHeaderLength()
-        )
-        val packetBodyLength = (packetData.size - ipHeader.getIPHeaderLength()
-                - tcpheader.getTCPHeaderLength())
-        val str = StringBuilder("\r\nIP Version: ")
-            .append(ipHeader.ipVersion.toInt())
-            .append("\r\nProtocol: ").append(ipHeader.protocol.toInt())
-            .append("\r\nID# ").append(ipHeader.identification)
-            .append("\r\nTotal Length: ").append(ipHeader.totalLength)
-            .append("\r\nData Length: ").append(packetBodyLength)
-            .append("\r\nDest: ").append(intToIPAddress(ipHeader.destinationIP))
-            .append(":").append(tcpheader.getDestinationPort())
-            .append("\r\nSrc: ").append(intToIPAddress(ipHeader.sourceIP))
-            .append(":").append(tcpheader.getSourcePort())
-            .append("\r\nACK: ").append(tcpheader.ackNumber)
-            .append("\r\nSeq: ").append(tcpheader.sequenceNumber)
-            .append("\r\nIP Header length: ").append(ipHeader.getIPHeaderLength())
-            .append("\r\nTCP Header length: ").append(tcpheader.getTCPHeaderLength())
-            .append("\r\nACK: ").append(tcpheader.isACK())
-            .append("\r\nSYN: ").append(tcpheader.isSYN())
-            .append("\r\nCWR: ").append(tcpheader.isCWR())
-            .append("\r\nECE: ").append(tcpheader.isECE())
-            .append("\r\nFIN: ").append(tcpheader.isFIN())
-            .append("\r\nNS: ").append(tcpheader.isNS)
-            .append("\r\nPSH: ").append(tcpheader.isPSH())
-            .append("\r\nRST: ").append(tcpheader.isRST())
-            .append("\r\nURG: ").append(tcpheader.isURG())
-            .append("\r\nIP checksum: ").append(ipHeader.headerChecksum)
-            .append("\r\nIs Valid IP Checksum: ").append(isValidIPChecksum)
-            .append("\r\nTCP Checksum: ").append(tcpheader.checksum)
-            .append("\r\nIs Valid TCP checksum: ").append(isValidChecksum)
-            .append("\r\nFragment Offset: ").append(ipHeader.fragmentOffset.toInt())
-            .append("\r\nWindow: ").append(tcpheader.windowSize)
-            .append("\r\nData Offset: ").append(tcpheader.dataOffset)
-        return str.toString()
+        sum += protocol
+        sum += length
+        var i = offset
+        val end = offset + length
+        while (i + 1 < end) { sum += getNetworkInt(data, i, 2); i += 2 }
+        if (i < end) sum += (data[i].toInt() and 0xFF) shl 8
+        while (sum shr 16 != 0L) sum = (sum and 0xFFFF) + (sum shr 16)
+        var c = sum.inv().toInt() and 0xFFFF
+        if (c == 0 && protocol == 17) c = 0xFFFF // UDP: 0 means "no checksum"
+        return byteArrayOf((c shr 8).toByte(), c.toByte())
     }
 
     /**

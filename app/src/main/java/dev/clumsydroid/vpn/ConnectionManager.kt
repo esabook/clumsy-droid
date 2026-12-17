@@ -11,6 +11,7 @@ import dev.clumsydroid.vpn.socket.Constant
 import dev.clumsydroid.vpn.socket.ProtectSocketHolder.Companion.protect
 import dev.clumsydroid.vpn.util.PacketUtil
 import java.io.IOException
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.nio.ByteBuffer
 import java.nio.channels.DatagramChannel
@@ -34,7 +35,7 @@ class ConnectionManager private constructor() : CloseableConnection {
         )
     }
 
-    fun closeConnection(protocol: Protocol, ip: Int, port: Int, srcIp: Int, srcPort: Int) {
+    fun closeConnection(protocol: Protocol, ip: InetAddress, port: Int, srcIp: InetAddress, srcPort: Int) {
         val key = Connection.getConnectionKey(protocol, ip, port, srcIp, srcPort)
         val connection = table.remove(key) ?: return
         try {
@@ -44,13 +45,13 @@ class ConnectionManager private constructor() : CloseableConnection {
         }
     }
 
-    fun getConnection(protocol: Protocol, ip: Int, port: Int, srcIp: Int, srcPort: Int): Connection? =
+    fun getConnection(protocol: Protocol, ip: InetAddress, port: Int, srcIp: InetAddress, srcPort: Int): Connection? =
         getConnectionByKey(Connection.getConnectionKey(protocol, ip, port, srcIp, srcPort))
 
     fun getConnectionByKey(key: String?): Connection? = table[key]
 
     /** Creates the session; the socket connects lazily on the first data segment. */
-    fun createTCPConnection(ip: Int, port: Int, srcIp: Int, srcPort: Int): Connection {
+    fun createTCPConnection(ip: InetAddress, port: Int, srcIp: InetAddress, srcPort: Int): Connection {
         val key = Connection.getConnectionKey(Protocol.TCP, ip, port, srcIp, srcPort)
         table[key]?.let { return it }
 
@@ -68,7 +69,7 @@ class ConnectionManager private constructor() : CloseableConnection {
     }
 
     @Throws(IOException::class)
-    fun createUDPConnection(ip: Int, port: Int, srcIp: Int, srcPort: Int): Connection {
+    fun createUDPConnection(ip: InetAddress, port: Int, srcIp: InetAddress, srcPort: Int): Connection {
         val key = Connection.getConnectionKey(Protocol.UDP, ip, port, srcIp, srcPort)
         table[key]?.let { return it }
 
@@ -78,7 +79,7 @@ class ConnectionManager private constructor() : CloseableConnection {
         channel.configureBlocking(false)
         protect(channel.socket())
         connection.channel = channel
-        channel.connect(InetSocketAddress(PacketUtil.intToIPAddress(ip), port))
+        channel.connect(InetSocketAddress(ip, port))
         connection.isConnected = channel.isConnected
         table[key] = connection
         return connection

@@ -21,6 +21,10 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -32,14 +36,17 @@ import dev.clumsydroid.vpn.socket.ProtectSocketHolder
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.net.Inet4Address
+import java.net.Inet6Address
 
 /**
- * The tunnel. All IPv4 traffic of the target app (or of every app but this one) enters the
- * userspace stack through the impairment pipelines.
+ * The tunnel. All IPv4 and IPv6 traffic of the target app (or of every app but this one) enters
+ * the userspace stack through the impairment pipelines.
  *
- * IPv6 is routed in too, and dropped, so it cannot bypass the impairments; AAAA lookups get
- * empty answers (see ConnectionHandler), so apps go straight to IPv4. That needs a DNS server
- * reachable over IPv4: if the network has none, IPv6 is left outside the tunnel instead.
+ * When the network under the tunnel has no IPv6, IPv6 is still routed in, and dropped, so it
+ * cannot bypass the impairments; AAAA lookups then get empty answers (see ConnectionHandler), so
+ * apps go straight to IPv4. That needs a DNS server reachable over IPv4: if the network has
+ * neither IPv6 nor one, IPv6 is left outside the tunnel instead. The check follows the network
+ * as it changes (Wi-Fi to mobile and back).
  *
  * While up it is a foreground service with an ongoing notification: quick PAUSE / RESUME and
  * STOP, and a tap opens the floating panel (see FloatingPanel) over the app under test.
@@ -140,9 +147,10 @@ class ClumsyVpnService : VpnService(), ProtectSocket {
             .addAddress("10.111.222.1", 32)
             .addRoute("0.0.0.0", 0)
 
-        val dns4 = underlyingIpv4Dns()
-        if (dns4.isNotEmpty()) {
-            dns4.forEach { builder.addDnsServer(it) }
+        val ipv6 = underlyingHasIpv6()
+        val dns = underlyingDns().filter { ipv6 || it is Inet4Address }
+        if (dns.isNotEmpty() || ipv6) {
+            dns.forEach { builder.addDnsServer(it) }
             builder.addAddress("fd00:111:222::1", 128).addRoute("::", 0)
         }
 
@@ -162,7 +170,9 @@ class ClumsyVpnService : VpnService(), ProtectSocket {
         tun = fd
         Impairer.resetCounters()
         dev.clumsydroid.impair.Hosts.clear()
-        thread = TunThread(fd).also { it.start() }
+        Log.i(TAG, "tunnel up, network IPv6: $ipv6")
+        thread = TunThread(fd).also { it.ipv6Upstream = ipv6; it.start() }
+        watchNetwork()
         tunnel = thread
         ScenarioRunner.onCut = { cutAll() }
         Impairer.paused = false
@@ -283,6 +293,7 @@ class ClumsyVpnService : VpnService(), ProtectSocket {
     }
 
     private fun stopTunnel() {
+        unwatchNetwork()
         ScenarioRunner.cancel()
         Capture.stop()
         tunnel = null
@@ -296,14 +307,80 @@ class ClumsyVpnService : VpnService(), ProtectSocket {
         _running.value = false
     }
 
-    private fun underlyingIpv4Dns(): List<java.net.InetAddress> {
+    private fun underlyingDns(): List<java.net.InetAddress> {
         return try {
             val cm = getSystemService(ConnectivityManager::class.java) ?: return emptyList()
             val network = cm.activeNetwork ?: return emptyList()
-            cm.getLinkProperties(network)?.dnsServers?.filterIsInstance<Inet4Address>().orEmpty()
+            cm.getLinkProperties(network)?.dnsServers.orEmpty()
         } catch (e: Exception) {
-            Log.w(TAG, "cannot read the network's DNS servers; leaving IPv6 outside the tunnel", e)
+            Log.w(TAG, "cannot read the network's DNS servers", e)
             emptyList()
+        }
+    }
+
+    /** Whether the network under the tunnel can reach IPv6 hosts. */
+    private fun underlyingHasIpv6(): Boolean = try {
+        val cm = getSystemService(ConnectivityManager::class.java)
+        cm?.let(::underlyingNetwork)?.let { cm.getLinkProperties(it) }?.let(::hasIpv6) ?: false
+    } catch (e: Exception) {
+        Log.w(TAG, "cannot read the network; treating it as IPv4 only", e)
+        false
+    }
+
+    private fun hasIpv6(lp: LinkProperties): Boolean =
+        lp.routes.any { it.isDefaultRoute && it.destination.address is Inet6Address } &&
+            lp.linkAddresses.any {
+                val a = it.address
+                // a global address: not link-local, site-local (fec0::/10, as on the emulator),
+                // loopback or unique local (fc00::/7)
+                a is Inet6Address && !a.isLinkLocalAddress && !a.isSiteLocalAddress && !a.isLoopbackAddress &&
+                    (a.address[0].toInt() and 0xFE) != 0xFC
+            }
+
+    /** The active network if it is not a VPN (before the tunnel is up, or for this app, outside it). */
+    private fun underlyingNetwork(cm: ConnectivityManager): Network? = cm.activeNetwork?.takeUnless {
+        cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) != false
+    } ?: cm.allNetworks.firstOrNull {
+        val caps = cm.getNetworkCapabilities(it)
+        caps != null && !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }
+
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
+    /** Keeps the tunnel's idea of IPv6 in step with the network as it changes. */
+    private fun watchNetwork() {
+        unwatchNetwork()
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        fun refresh() {
+            val v6 = underlyingHasIpv6()
+            thread?.let { if (it.ipv6Upstream != v6) { it.ipv6Upstream = v6; Log.i(TAG, "network IPv6: $v6") } }
+        }
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) = refresh()
+            override fun onLost(network: Network) = refresh()
+            override fun onLinkPropertiesChanged(network: Network, lp: LinkProperties) = refresh()
+        }
+        // physical networks only: the tunnel's own network is a VPN
+        val request = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            .build()
+        try {
+            cm.registerNetworkCallback(request, cb)
+            networkCallback = cb
+        } catch (e: Exception) {
+            Log.w(TAG, "cannot watch the network", e)
+        }
+    }
+
+    private fun unwatchNetwork() {
+        val cb = networkCallback ?: return
+        networkCallback = null
+        try {
+            getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb)
+        } catch (_: Exception) {
         }
     }
 

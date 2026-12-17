@@ -46,7 +46,7 @@ object TCPPacketFactory {
     }
 
     /** An RST|ACK to the client of a session, at the given sequence and acknowledgement numbers. */
-    fun createRstTo(ipHeader: IP4Header, tcpHeader: TCPHeader, seq: Long, ack: Long): ByteArray {
+    fun createRstTo(ipHeader: IPHeader, tcpHeader: TCPHeader, seq: Long, ack: Long): ByteArray {
         val ip = ipHeader.copy()
         val tcp = tcpHeader.copy()
         tcp.sequenceNumber = seq
@@ -67,7 +67,7 @@ object TCPPacketFactory {
     /**
      * 创建带有RST标志的数据包，以便在需要重置时发送到客户端。
      */
-    fun createRstData(ipHeader: IP4Header, tcpHeader: TCPHeader, dataLength: Int): ByteArray {
+    fun createRstData(ipHeader: IPHeader, tcpHeader: TCPHeader, dataLength: Int): ByteArray {
         val ip = ipHeader.copy()
         val tcp = tcpHeader.copy()
 
@@ -109,7 +109,7 @@ object TCPPacketFactory {
      */
     @JvmStatic
     fun createResponsePacketData(
-        ipHeader: IP4Header, tcpHeader: TCPHeader, packetData: ByteArray?, isPsh: Boolean,
+        ipHeader: IPHeader, tcpHeader: TCPHeader, packetData: ByteArray?, isPsh: Boolean,
         ackNumber: Long, seqNumber: Long, timeSender: Int, timeReplyTo: Int
     ): ByteArray {
         val ip = ipHeader.copy()
@@ -147,7 +147,7 @@ object TCPPacketFactory {
      */
     @JvmStatic
     fun createResponseAckData(
-        ipHeader: IP4Header, tcpHeader: TCPHeader, ackToClient: Long
+        ipHeader: IPHeader, tcpHeader: TCPHeader, ackToClient: Long
     ): ByteArray {
         val ip = ipHeader.copy()
         val tcp = tcpHeader.copy()
@@ -172,22 +172,17 @@ object TCPPacketFactory {
     }
 
     //将IP从源翻转到目标
-    private fun flipIp(ip: IP4Header, tcp: TCPHeader) {
-        val sourceIp = ip.destinationIP
-        val destIp = ip.sourceIP
+    private fun flipIp(ip: IPHeader, tcp: TCPHeader) {
+        ip.flip()
         val sourcePort = tcp.getDestinationPort()
-        val destPort = tcp.getSourcePort()
-
-        ip.destinationIP = destIp
-        ip.sourceIP = sourceIp
-        tcp.setDestinationPort(destPort)
+        tcp.setDestinationPort(tcp.getSourcePort())
         tcp.setSourcePort(sourcePort)
     }
 
     /**
      * 通过写回客户端流创建SYN-ACK数据包数据
      */
-    fun createSynAckPacketData(ipHeader: IP4Header, tcpHeader: TCPHeader): Packet {
+    fun createSynAckPacketData(ipHeader: IPHeader, tcpHeader: TCPHeader): Packet {
         val ip = ipHeader.copy()
         val tcp = tcpHeader.copy()
 
@@ -219,7 +214,7 @@ object TCPPacketFactory {
      * 创建发送到客户端的FIN-ACK
      */
     fun createFinAckData(
-        ipHeader: IP4Header, tcpHeader: TCPHeader, ackToClient: Long,
+        ipHeader: IPHeader, tcpHeader: TCPHeader, ackToClient: Long,
         seqToClient: Long, isFin: Boolean, isAck: Boolean
     ): ByteArray {
         val ip = ipHeader.copy()
@@ -245,7 +240,7 @@ object TCPPacketFactory {
     }
 
     fun createFinData(
-        ip: IP4Header, tcp: TCPHeader, ackNumber: Long, seqNumber: Long,
+        ip: IPHeader, tcp: TCPHeader, ackNumber: Long, seqNumber: Long,
         timeSender: Int, timeReplyTo: Int
     ): ByteArray {
         //将IP从源翻转到目标
@@ -276,7 +271,7 @@ object TCPPacketFactory {
     /**
      * 从tcpHeader创建tcp报文
      */
-    private fun createPacketData(ipHeader: IP4Header, tcpHeader: TCPHeader, data: ByteArray?):
+    private fun createPacketData(ipHeader: IPHeader, tcpHeader: TCPHeader, data: ByteArray?):
             ByteArray {
         val dataLength = data?.size ?: 0
 
@@ -291,24 +286,19 @@ object TCPPacketFactory {
         data?.let { buffer.put(it) }
 
         val zero = byteArrayOf(0, 0)
-        //计算前先将校验和清零
-        buffer.position(10)
-        buffer.put(zero)
-
-        val ipChecksum = PacketUtil.calculateChecksum(buffer.array(), 0, ipBuffer.size)
-        buffer.position(10)
-        buffer.put(ipChecksum)
-
+        if (!ipHeader.isV6) {
+            buffer.position(10)
+            buffer.put(zero)
+            buffer.position(10)
+            buffer.put(PacketUtil.calculateChecksum(buffer.array(), 0, ipBuffer.size))
+        }
         val tcpStart = ipBuffer.size
         buffer.position(tcpStart + 16)
         buffer.put(zero)
-
-        val tcpChecksum = PacketUtil.calculateTCPHeaderChecksum(
+        val tcpChecksum = PacketUtil.transportChecksum(
             buffer.array(), tcpStart, tcpBuffer.size + dataLength,
-            ipHeader.destinationIP, ipHeader.sourceIP
+            ipHeader.sourceIP, ipHeader.destinationIP, 6
         )
-
-        //将新的校验和写回阵列
         buffer.position(tcpStart + 16)
         buffer.put(tcpChecksum)
         return buffer.array()

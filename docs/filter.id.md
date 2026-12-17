@@ -27,9 +27,9 @@ Tidak peka huruf besar-kecil. Dua syarat yang ditulis berdampingan berarti `and`
 
 | Sintaks | Arti |
 |---|---|
-| `tcp`, `udp`, `icmp` | Protokol. `tcp 443` dan `udp 7000-7100` sekaligus menyebut port |
+| `tcp`, `udp`, `icmp` | Protokol (`icmp` termasuk ICMPv6). `tcp 443` dan `udp 7000-7100` sekaligus menyebut port |
 | `port 443`, `port 7000-7100`, atau angka saja | Port remote, tunggal atau rentang |
-| `ip 203.0.113.7`, `ip 10.0.0.0/8`, atau alamat saja | Alamat IPv4 atau CIDR remote |
+| `ip 203.0.113.7`, `ip 10.0.0.0/8`, `ip 2001:db8::/32`, atau alamat saja | Alamat IPv4 atau IPv6, atau CIDR, di sisi remote (rentang IPv4 tidak pernah cocok dengan IPv6, dan sebaliknya) |
 | `host example.com` | Host itu dan semua subdomain-nya. `*.example.com` juga boleh |
 | `not`, `and`, `or`, `( )` | Logika. Bisa juga ditulis `!`, `&&`, `\|\|` |
 

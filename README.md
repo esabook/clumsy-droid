@@ -283,6 +283,11 @@ adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a scenario --es scen
 adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a scenario --es steps "4g:10,offline:5,cut,3g:20"
 adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a cancel
 adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a cut      # reset every open connection now
+
+# Packet capture; status shows the file under "capture"
+adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a capture
+adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a capture-stop
+adb exec-out run-as dev.clumsydroid cat files/captures/<file>.pcap > app.pcap
 ```
 
 The reply is JSON on the `data=` line: `{"ok":true,"action":...,"status":{...}}` or
@@ -349,7 +354,7 @@ traffic returns to normal; it is not blocked.
 First check for a function with 100% Chance, a very small Bandwidth, or a high Set TCP RST. Press
 Pause in the notification or panel: if the app recovers at once, the impairment settings are the
 cause. If not, the app probably uses something not yet supported (see [Limitations](#limitations)),
-such as IPv6-only servers or UDP P2P.
+such as UDP P2P.
 
 **Does it need root, or changes to the app under test?**
 No. Clumsy only uses the regular VPN permission, and the app under test needs no changes.
@@ -379,8 +384,10 @@ app ◄── TUN ◄── Inbound pipeline  ◄──┘
 
 ### Limitations
 
-- IPv4 only. IPv6 is routed and then dropped, and DNS AAAA queries get an empty answer so apps fall
-  back to IPv4. *Private DNS* (DoT) bypasses that empty-AAAA trick, so turn it off while testing.
+- IPv4 and IPv6. When the network has no IPv6, IPv6 is routed in and dropped, and DNS AAAA
+  queries get an empty answer so apps go straight to IPv4. *Private DNS* (DoT) bypasses that
+  empty-AAAA answer, so on such a network turn it off while testing. IPv6 fragments and IPsec are
+  dropped.
 - UDP: one socket per destination. Client-server games and QUIC work; P2P/NAT hole punching and
   fragmented datagrams (larger than the 1500 MTU) are not supported yet.
 - An RST injected inbound does not close the upstream socket (it stays until the server closes it).
