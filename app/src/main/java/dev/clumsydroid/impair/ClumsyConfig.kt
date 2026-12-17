@@ -33,6 +33,8 @@ data class FnSwitch(
 data class ClumsyConfig(
     val switches: Map<Fn, FnSwitch> = Fn.entries.associateWith { FnSwitch() },
     val lagMs: Int = 50,                 // 0..15000
+    /** Random ± variation of the lag per packet; packet order is kept (Out of order reorders). */
+    val lagJitterMs: Int = 0,            // 0..15000
     val dropChance: Double = 10.0,
     val throttleFrameMs: Int = 30,       // 0..1000
     val throttleChance: Double = 10.0,
@@ -43,7 +45,10 @@ data class ClumsyConfig(
     val tamperChance: Double = 10.0,
     val tamperChecksum: Boolean = true,
     val resetChance: Double = 0.0,
+    /** Bandwidth limit for inbound (download) packets. */
     val bandwidthKBps: Int = 10,         // 0..99999
+    /** Bandwidth limit for outbound (upload) packets. */
+    val bandwidthUpKBps: Int = 10,       // 0..99999
     /** Only matching packets are impaired; blank means all of the target's traffic (see Filter). */
     val filter: String = "",
 ) {
@@ -60,6 +65,7 @@ data class ClumsyConfig(
         }
         put("switches", sw)
         put("lagMs", lagMs)
+        put("lagJitterMs", lagJitterMs)
         put("dropChance", dropChance)
         put("throttleFrameMs", throttleFrameMs)
         put("throttleChance", throttleChance)
@@ -71,6 +77,7 @@ data class ClumsyConfig(
         put("tamperChecksum", tamperChecksum)
         put("resetChance", resetChance)
         put("bandwidthKBps", bandwidthKBps)
+        put("bandwidthUpKBps", bandwidthUpKBps)
         put("filter", filter)
     }.toString()
 
@@ -89,6 +96,7 @@ data class ClumsyConfig(
                 ClumsyConfig(
                     switches = switches,
                     lagMs = o.optInt("lagMs", d.lagMs).coerceIn(0, 15000),
+                    lagJitterMs = o.optInt("lagJitterMs", d.lagJitterMs).coerceIn(0, 15000),
                     dropChance = o.optDouble("dropChance", d.dropChance).pct(),
                     throttleFrameMs = o.optInt("throttleFrameMs", d.throttleFrameMs).coerceIn(0, 1000),
                     throttleChance = o.optDouble("throttleChance", d.throttleChance).pct(),
@@ -100,6 +108,9 @@ data class ClumsyConfig(
                     tamperChecksum = o.optBoolean("tamperChecksum", d.tamperChecksum),
                     resetChance = o.optDouble("resetChance", d.resetChance).pct(),
                     bandwidthKBps = o.optInt("bandwidthKBps", d.bandwidthKBps).coerceIn(0, 99999),
+                    // Configs saved before the split had one limit for both directions.
+                    bandwidthUpKBps = o.optInt("bandwidthUpKBps", o.optInt("bandwidthKBps", d.bandwidthUpKBps))
+                        .coerceIn(0, 99999),
                     filter = o.optString("filter", "").let { f ->
                         if (Filter.check(f) == null) Filter.normalize(f) else ""
                     },

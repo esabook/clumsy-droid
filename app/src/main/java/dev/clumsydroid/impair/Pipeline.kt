@@ -39,6 +39,7 @@ class Pipeline(
     private var throttleEnd = 0L
     private var oodHeld: Entry? = null
     private var bandwidthBusyUntil = 0.0
+    private var lagLast = 0L
 
     private val worker = Thread(::loop, "clumsy-$name")
 
@@ -66,10 +67,17 @@ class Pipeline(
             }
             return
         }
-        val lag = cfg.sw(Fn.LAG).appliesTo(dir) && cfg.lagMs > 0
+        val lag = cfg.sw(Fn.LAG).appliesTo(dir) && (cfg.lagMs > 0 || cfg.lagJitterMs > 0)
         if (lag) Impairer.hit(Fn.LAG)
         synchronized(lock) {
-            val at = now() + if (lag) cfg.lagMs else 0
+            var at = now()
+            if (lag) {
+                val j = cfg.lagJitterMs
+                val delay = if (j > 0) cfg.lagMs + ThreadLocalRandom.current().nextInt(-j, j + 1) else cfg.lagMs
+                // Jitter never reorders: a packet waits for the one before it, like on a real link.
+                at = maxOf(at + delay.coerceAtLeast(0), lagLast)
+                lagLast = at
+            }
             queue.add(Entry(data, at, nextSeq++, lagged = false))
             lock.notifyAll()
         }
@@ -169,7 +177,7 @@ class Pipeline(
             }
 
             // Bandwidth: paced through a queue (clumsy drops instead, which inbound TCP cannot survive here).
-            val kbps = cfg.bandwidthKBps
+            val kbps = if (dir == Direction.INBOUND) cfg.bandwidthKBps else cfg.bandwidthUpKBps
             if (cfg.sw(Fn.BANDWIDTH).appliesTo(dir) && kbps > 0) {
                 val start = maxOf(pAt, bandwidthBusyUntil)
                 if (start > pAt) Impairer.hit(Fn.BANDWIDTH)

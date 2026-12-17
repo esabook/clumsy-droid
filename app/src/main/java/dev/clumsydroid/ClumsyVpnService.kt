@@ -210,7 +210,9 @@ class ClumsyVpnService : VpnService(), ProtectSocket {
                 else -> " (no direction)"
             }
             summary(fn, cfg) + dir
-        }.ifEmpty { "No function on" }
+        }.ifEmpty { "No function on" }.let { fns ->
+            dev.clumsydroid.impair.NetProfiles.match(cfg)?.takeIf { it.key != "off" }?.let { "${it.name} · $fns" } ?: fns
+        }
         val scope = if (cfg.filter.isEmpty()) "" else "\nFilter: ${cfg.filter}"
 
         fun service(action: String, code: Int) = PendingIntent.getService(this, code,
@@ -245,14 +247,15 @@ class ClumsyVpnService : VpnService(), ProtectSocket {
     private fun summary(fn: Fn, c: dev.clumsydroid.impair.ClumsyConfig): String {
         fun pct(v: Double) = if (v % 1.0 == 0.0) "${v.toInt()}%" else "%.1f%%".format(v)
         return when (fn) {
-            Fn.LAG -> "Lag ${c.lagMs}ms"
+            Fn.LAG -> "Lag ${c.lagMs}" + (if (c.lagJitterMs > 0) "±${c.lagJitterMs}" else "") + "ms"
             Fn.DROP -> "Drop ${pct(c.dropChance)}"
             Fn.THROTTLE -> "Throttle ${c.throttleFrameMs}ms ${pct(c.throttleChance)}"
             Fn.DUPLICATE -> "Dup ${c.dupCount}× ${pct(c.dupChance)}"
             Fn.OOD -> "OOD ${pct(c.oodChance)}"
             Fn.TAMPER -> "Tamper ${pct(c.tamperChance)}"
             Fn.RESET -> "RST ${pct(c.resetChance)}"
-            Fn.BANDWIDTH -> "BW ${c.bandwidthKBps}KB/s"
+            Fn.BANDWIDTH -> if (c.bandwidthKBps == c.bandwidthUpKBps) "BW ${c.bandwidthKBps}KB/s"
+                else "BW ↓${c.bandwidthKBps} ↑${c.bandwidthUpKBps}KB/s"
         }
     }
 

@@ -38,8 +38,8 @@ adb shell am start -n $C/.ControlActivity -a stop          # always stop when do
 The broadcast reply is on the `data=` line as JSON, with `result=-1` on success:
 
 ```json
-{"ok":true,"action":"set","status":{"running":true,"paused":false,"target":"com.example.app",
- "config":{"switches":{"LAG":{"on":true,"in":true,"out":true},...},"lagMs":200,"dropChance":5.0,...,"filter":""},
+{"ok":true,"action":"set","status":{"running":true,"paused":false,"target":"com.example.app","profile":"custom",
+ "config":{"switches":{"LAG":{"on":true,"in":true,"out":true},...},"lagMs":200,"lagJitterMs":0,"dropChance":5.0,...,"filter":""},
  "hits":{"lag":120,"drop":3,...},"packets_in":410,"packets_out":388}}
 ```
 
@@ -50,18 +50,19 @@ are asynchronous: wait ~2 s, then check `"running"` with `status`.
 
 | Key | Value | Turns on |
 |---|---|---|
-| `lag` | `<ms>` (0–15000) | Lag: hold each packet |
+| `lag` | `<ms>[:<jitter ms>]` (0–15000) | Lag: hold each packet; jitter adds ± random delay, order kept |
 | `drop` | `<percent>` | Drop |
 | `throttle` | `<ms>:<percent>[:drop]` | Throttle: hold a time window, then release (or drop) in one burst |
 | `duplicate` | `<count>:<percent>` | Duplicate |
 | `ood` | `<percent>` | Out of order |
 | `tamper` | `<percent>[:nochecksum]` | Tamper payload bits |
 | `reset` | `<percent>` | Set TCP RST |
-| `bandwidth` | `<KB/s>` | Bandwidth limit |
+| `bandwidth` | `<KB/s>[:<upload KB/s>]` | Bandwidth limit: download (in), upload (out); one value sets both |
 | `<fn>_dir` | `in` / `out` / `both` | Direction for that function (`lag_dir`, `drop_dir`, ...) |
 | `off` | `lag,drop,...` or `all` | Turns functions off |
 | `clear` | `true` | Start from defaults (all off) before applying the rest |
 | `filter` | expression, or `all` to clear | Narrow to part of the app's traffic |
+| `profile` | `off` `2g` `edge` `3g` `4g` `5g` `weak-wifi` `busy-wifi` `satellite` `offline` | A network preset: sets lag+jitter, drop, bandwidth, turns other functions off, keeps the filter. Applied before the other keys, so `--es profile 3g --es lag 500` works |
 | `target` | package or `all` | Only with `start` |
 
 Any value turns its function on; `<fn> off` or `off` turns it off. `in` = server → app,
@@ -80,13 +81,15 @@ adb shell am broadcast -n $C/.ControlReceiver -a set --es filter "'udp and not p
 
 | Scenario | Args |
 |---|---|
-| Slow 3G-like | `--es lag 300 --es bandwidth 50` |
-| Lossy Wi-Fi | `--es drop 3 --es lag 80` |
+| 2G / 3G / 4G / 5G | `--es profile 2g` (or `3g`, `4g`, `5g`, `edge`) |
+| Weak or congested Wi-Fi | `--es profile weak-wifi` / `--es profile busy-wifi` |
+| Satellite | `--es profile satellite` |
+| Offline but "connected" | `--es profile offline` (requests time out, not fail fast) |
+| Custom latency with jitter | `--es lag 150:50` |
 | Flaky, bursty | `--es throttle 500:20 --es ood 5` |
 | Connections cut | `--es reset 5` |
 | Only one API host | add `--es filter "'host api.example.com'"` |
 | Game UDP only | add `--es filter "'udp and not port 53 and not port 443'"` |
-| Near offline | `--es drop 100` (expect timeouts; TCP will stall, not fail fast) |
 
 ## 5. Verify the effect
 
@@ -95,6 +98,7 @@ adb shell am broadcast -n $C/.ControlReceiver -a set --es filter "'udp and not p
 - Quick latency check with the VPN on all apps: `adb shell ping -c 3 8.8.8.8` (ICMP goes through
   the VPN; `lag 300` on both directions adds ~600 ms per ping).
 - Compare with `pause`/`resume` instead of stop/start: connections stay open.
+- `status` has `"profile"`: the preset key the config matches, or `"custom"`.
 
 ## 6. Gotchas
 

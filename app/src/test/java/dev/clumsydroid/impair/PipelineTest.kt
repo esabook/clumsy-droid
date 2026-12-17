@@ -153,8 +153,62 @@ class PipelineTest {
     }
 
     @Test
+    fun jitterVariesDelayButKeepsOrder() {
+        val p = pipeline(Direction.INBOUND, only(Fn.LAG).copy(lagMs = 200, lagJitterMs = 150))
+        (1..40).forEach { p.submit(tcp(it)); Thread.sleep(3) }
+        waitFor(40, timeoutMs = 3000)
+        assertEquals((1..40).toList(), ids())
+        val first = delivered.first().atMs
+        assertTrue("first at $first", first >= 50)
+        assertTrue("last at ${delivered.last().atMs}", delivered.last().atMs < 1000)
+        // Gaps vary: with ±150 ms jitter, packets 3 ms apart do not all leave 3 ms apart.
+        val gaps = delivered.zipWithNext { a, b -> b.atMs - a.atMs }
+        assertTrue("gaps $gaps", gaps.any { it >= 20 })
+    }
+
+    @Test
+    fun bandwidthHasSeparateUploadLimit() {
+        val cfg = only(Fn.BANDWIDTH).copy(bandwidthKBps = 1000, bandwidthUpKBps = 1)
+        val p = pipeline(Direction.OUTBOUND, cfg)
+        (1..4).forEach { p.submit(tcp(it, payloadLen = 216)) }
+        waitFor(4, timeoutMs = 3000)
+        val spread = delivered.last().atMs - delivered.first().atMs
+        assertTrue("upload spread $spread", spread in 650..900)
+    }
+
+    @Test
+    fun oldConfigWithOneBandwidthKeepsItForUpload() {
+        val old = """{"bandwidthKBps":64}"""
+        val c = ClumsyConfig.fromJson(old)
+        assertEquals(64, c.bandwidthKBps)
+        assertEquals(64, c.bandwidthUpKBps)
+        assertEquals(0, c.lagJitterMs)
+    }
+
+    @Test
+    fun networkProfilesApplyAndMatch() {
+        val withFilter = only(Fn.DUPLICATE).copy(filter = "tcp 443", dupCount = 7)
+        val g3 = NetProfiles.byKey("3G")!!.apply(withFilter)
+        assertEquals(100, g3.lagMs); assertEquals(20, g3.lagJitterMs)
+        assertEquals(1.0, g3.dropChance, 0.0)
+        assertEquals(94, g3.bandwidthKBps); assertEquals(31, g3.bandwidthUpKBps)
+        assertEquals(setOf(Fn.LAG, Fn.DROP, Fn.BANDWIDTH), Fn.entries.filter { g3.sw(it).enabled }.toSet())
+        assertEquals("tcp 443", g3.filter)
+        assertEquals(7, g3.dupCount)
+        assertEquals("3g", NetProfiles.match(g3)?.key)
+        assertEquals(null, NetProfiles.match(g3.copy(lagMs = 101)))
+        assertEquals("off", NetProfiles.match(ClumsyConfig())?.key)
+        val offline = NetProfiles.byKey("offline")!!.apply(ClumsyConfig())
+        assertEquals(100.0, offline.dropChance, 0.0)
+        assertEquals(setOf(Fn.DROP), Fn.entries.filter { offline.sw(it).enabled }.toSet())
+        // Every profile is a fixed point and recognised as itself.
+        for (p in NetProfiles.all) assertEquals(p.key, NetProfiles.match(p.apply(ClumsyConfig()))?.key)
+    }
+
+    @Test
     fun configRoundTripsThroughJson() {
-        val cfg = only(Fn.TAMPER, only(Fn.LAG)).copy(lagMs = 321, dropChance = 12.5, tamperChecksum = false)
+        val cfg = only(Fn.TAMPER, only(Fn.LAG)).copy(lagMs = 321, lagJitterMs = 40, dropChance = 12.5,
+            tamperChecksum = false, bandwidthKBps = 500, bandwidthUpKBps = 60)
         assertEquals(cfg, ClumsyConfig.fromJson(cfg.toJson()))
         assertEquals(ClumsyConfig(), ClumsyConfig.fromJson("not json"))
     }

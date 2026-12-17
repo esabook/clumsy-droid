@@ -29,6 +29,26 @@ class ControlArgsTest {
     }
 
     @Test
+    fun jitterUploadSpeedAndProfiles() {
+        val c = ok("lag" to "200:50", "bandwidth" to "100:20")
+        assertEquals(200, c.lagMs); assertEquals(50, c.lagJitterMs)
+        assertEquals(100, c.bandwidthKBps); assertEquals(20, c.bandwidthUpKBps)
+        val same = ok("bandwidth" to "64")
+        assertEquals(64, same.bandwidthUpKBps)
+        // A profile, then a key that adjusts it.
+        val p = ok("profile" to "4g", "lag" to "500")
+        assertEquals(500, p.lagMs)
+        assertEquals(0.1, p.dropChance, 0.0)
+        assertTrue(p.sw(Fn.BANDWIDTH).enabled)
+        assertTrue(ControlArgs.status(true, null, NetProfiles.byKey("edge")!!.apply(base)).contains("\"profile\":\"edge\""))
+        for (bad in listOf(mapOf("profile" to "6g"), mapOf("lag" to "100:x"), mapOf("lag" to "1:2:3"), mapOf("bandwidth" to "1:2:3"))) {
+            val r = ControlArgs.apply(base, bad)
+            assertFalse(bad.toString(), r.errors.isEmpty())
+            assertEquals(base, r.config)
+        }
+    }
+
+    @Test
     fun directionAndOff() {
         val on = ok("lag" to "100", "lag_dir" to "in")
         assertTrue(on.sw(Fn.LAG).inbound); assertFalse(on.sw(Fn.LAG).outbound)

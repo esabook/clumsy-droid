@@ -44,14 +44,17 @@ menyempitkannya ke protokol, port, alamat IP, atau nama host tertentu, atau gabu
 Setelah itu, nyalakan satu atau beberapa fungsi untuk memperburuk jaringannya, masing-masing bisa
 untuk arah masuk (IN), keluar (OUT), atau keduanya:
 
-1. **Lag**: menahan paket sebentar untuk meniru latensi jaringan.
+1. **Lag**: menahan paket sebentar untuk meniru latensi jaringan, bisa dengan jitter.
 2. **Drop**: membuang paket secara acak.
 3. **Throttle**: menahan traffic selama jangka waktu tertentu, lalu mengirim semuanya sekaligus.
 4. **Duplicate**: mengirim salinan paket tepat setelah aslinya.
 5. **Out of order**: mengacak urutan paket.
 6. **Tamper**: mengubah beberapa bit isi paket.
 7. **Set TCP RST**: memutus koneksi TCP secara acak.
-8. **Bandwidth**: membatasi kecepatan dalam KB/s.
+8. **Bandwidth**: membatasi kecepatan unduh dan unggah dalam KB/s.
+
+Atau pilih **preset jaringan** siap pakai (2G, 3G, 4G, Wi-Fi lemah, satelit, offline, ...) yang
+mengisinya untuk Anda.
 
 Meski internet cepat sudah umum, jaringan yang tidak andal tetap nyata, apalagi di ponsel yang
 berpindah dari Wi-Fi ke seluler atau masuk lift. Aplikasi seharusnya tidak rusak karena satu paket
@@ -118,14 +121,37 @@ tapi tidak masalah untuk tool pengujian internal.
 
 | Fungsi | Parameter | Default (sama dengan clumsy) |
 |---|---|---|
-| Lag | Delay 0–15000 ms | 50 ms |
+| Lag | Delay 0–15000 ms, Jitter ± ms | 50 ms, 0 |
 | Drop | Chance % | 10 |
 | Throttle | Timeframe 0–1000 ms, Chance %, Drop throttled | 30 ms, 10 |
 | Duplicate | Count 2–50, Chance % | 2, 10 |
 | Out of order | Chance % | 10 |
 | Tamper | Chance %, Redo checksum | 10, ya |
 | Set TCP RST | Chance % | 0 |
-| Bandwidth | Limit KB/s | 10 |
+| Bandwidth | Unduh (IN) KB/s, Unggah (OUT) KB/s | 10, 10 |
+
+**Preset jaringan**
+
+Baris **NETWORK** di atas daftar fungsi berisi kondisi jaringan siap pakai. Memilih salah satunya
+mengisi Lag (dengan jitter), Drop, dan Bandwidth untuk dua arah, dan mematikan fungsi lain; filter
+tetap. Begitu ada nilai yang diubah, tertulis *Custom*. Nilainya angka tipikal, bukan hasil
+pengukuran jaringan sungguhan. RTT dan jitter dihitung pulang-pergi (tiap arah mendapat separuhnya).
+
+| Preset (key `profile`) | RTT | Jitter | Loss | Unduh / Unggah |
+|---|---|---|---|---|
+| Off (`off`) | — | — | — | — |
+| 2G (GPRS) (`2g`) | 600 ms | ±120 ms | 2% | 50 / 25 kbps |
+| EDGE (`edge`) | 400 ms | ±80 ms | 1.5% | 200 / 100 kbps |
+| 3G (`3g`) | 200 ms | ±40 ms | 1% | 750 / 250 kbps |
+| 4G / LTE (`4g`) | 60 ms | ±15 ms | 0.1% | 12 / 4 Mbps |
+| 5G (`5g`) | 30 ms | ±6 ms | 0% | 50 / 10 Mbps |
+| Weak Wi-Fi (`weak-wifi`) | 80 ms | ±30 ms | 1% | 1 Mbps / 500 kbps |
+| Congested Wi-Fi (`busy-wifi`) | 150 ms | ±80 ms | 5% | 2 / 1 Mbps |
+| Satellite (GEO) (`satellite`) | 650 ms | ±30 ms | 0.5% | 5 / 1 Mbps |
+| Offline (`offline`) | — | — | 100% | — |
+
+*Offline* membuat jaringan tetap "terhubung" tetapi tidak ada yang lewat, sehingga request
+timeout alih-alih langsung gagal.
 
 **Indikator**
 
@@ -233,12 +259,13 @@ Balasan ada di `data=` sebagai JSON: `{"ok":true,"action":...,"status":{...}}` a
 
 | Key (`--es`) | Nilai |
 |---|---|
-| `lag` | `<ms>` |
+| `lag` | `<ms>[:<jitter ms>]` |
 | `drop`, `ood`, `reset` | `<persen>` |
 | `throttle` | `<ms>:<persen>[:drop]` |
 | `duplicate` | `<jumlah>:<persen>` |
 | `tamper` | `<persen>[:nochecksum]` |
-| `bandwidth` | `<KB/s>` |
+| `bandwidth` | `<KB/s>[:<KB/s unggah>]` (satu nilai = keduanya) |
+| `profile` | key [preset jaringan](#pemakaian-layar): `3g`, `4g`, `offline`, ... (diterapkan sebelum key lain) |
 | `<fungsi>_dir` | `in` / `out` / `both` |
 | `off` | `lag,drop,...` atau `all` |
 | `clear` | `true` = mulai dari default |

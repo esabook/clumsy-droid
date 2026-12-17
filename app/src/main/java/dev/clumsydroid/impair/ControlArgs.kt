@@ -4,9 +4,11 @@ package dev.clumsydroid.impair
  * Parses the string extras of the adb control interface into a config. Every value is a
  * string so agents can always use `--es`:
  *
- *   lag=<ms>                 drop=<pct>               throttle=<ms>:<pct>[:drop]
+ *   lag=<ms>[:<jitter ms>]   drop=<pct>               throttle=<ms>:<pct>[:drop]
  *   duplicate=<count>:<pct>  ood=<pct>                tamper=<pct>[:nochecksum]
- *   reset=<pct>              bandwidth=<KB/s>
+ *   reset=<pct>              bandwidth=<KB/s>[:<upload KB/s>]
+ *
+ * `profile=<key>` (3g, 4g, offline, ... see NetProfiles) is applied before the other keys.
  *
  * A value turns the function on; the value `off` turns it off.
  * `<function>_dir=in|out|both` picks directions (default both when a function is set).
@@ -19,13 +21,20 @@ object ControlArgs {
         "lag" to Fn.LAG, "drop" to Fn.DROP, "throttle" to Fn.THROTTLE, "duplicate" to Fn.DUPLICATE,
         "ood" to Fn.OOD, "tamper" to Fn.TAMPER, "reset" to Fn.RESET, "bandwidth" to Fn.BANDWIDTH,
     )
-    private val OTHER_KEYS = setOf("off", "clear", "target", "filter")
+    private val OTHER_KEYS = setOf("off", "clear", "target", "filter", "profile")
 
     class Result(val config: ClumsyConfig, val errors: List<String>)
 
     fun apply(base: ClumsyConfig, args: Map<String, String>): Result {
         val errors = mutableListOf<String>()
         var c = if (args["clear"]?.lowercase() == "true") ClumsyConfig() else base
+
+        // A network profile first, so other keys in the same command can adjust it.
+        args["profile"]?.let { v ->
+            val p = NetProfiles.byKey(v)
+            if (p == null) errors += "profile: unknown '$v', use one of " + NetProfiles.all.joinToString(", ") { it.key }
+            else c = p.apply(c)
+        }
 
         for (k in args.keys) {
             val known = k in FN_KEYS || k in OTHER_KEYS || (k.endsWith("_dir") && k.removeSuffix("_dir") in FN_KEYS)
@@ -76,11 +85,19 @@ object ControlArgs {
         fun int(i: Int, r: IntRange) = p.getOrNull(i)?.toIntOrNull()?.takeIf { it in r }
         fun pct(i: Int) = p.getOrNull(i)?.toDoubleOrNull()?.takeIf { it in 0.0..100.0 }
         return when (fn) {
-            Fn.LAG -> int(0, 0..15000)?.takeIf { p.size == 1 }?.let { c.copy(lagMs = it) }
+            Fn.LAG -> {
+                val ms = int(0, 0..15000) ?: return null
+                val jitter = if (p.size > 1) int(1, 0..15000) ?: return null else 0
+                if (p.size > 2) null else c.copy(lagMs = ms, lagJitterMs = jitter)
+            }
             Fn.DROP -> pct(0)?.takeIf { p.size == 1 }?.let { c.copy(dropChance = it) }
             Fn.OOD -> pct(0)?.takeIf { p.size == 1 }?.let { c.copy(oodChance = it) }
             Fn.RESET -> pct(0)?.takeIf { p.size == 1 }?.let { c.copy(resetChance = it) }
-            Fn.BANDWIDTH -> int(0, 0..99999)?.takeIf { p.size == 1 }?.let { c.copy(bandwidthKBps = it) }
+            Fn.BANDWIDTH -> {
+                val down = int(0, 0..99999) ?: return null
+                val up = if (p.size > 1) int(1, 0..99999) ?: return null else down
+                if (p.size > 2) null else c.copy(bandwidthKBps = down, bandwidthUpKBps = up)
+            }
             Fn.THROTTLE -> {
                 val ms = int(0, 0..1000) ?: return null
                 val ch = pct(1) ?: return null
@@ -106,6 +123,7 @@ object ControlArgs {
         o.put("running", running)
         o.put("paused", Impairer.paused)
         o.put("target", target ?: "all")
+        o.put("profile", NetProfiles.match(cfg)?.key ?: "custom")
         o.put("config", org.json.JSONObject(cfg.toJson()))
         val hits = org.json.JSONObject()
         Fn.entries.forEach { hits.put(it.name.lowercase(), Impairer.hits.get(it.ordinal)) }

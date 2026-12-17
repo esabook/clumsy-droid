@@ -44,14 +44,17 @@ narrows it to a protocol, port, IP address or host name, or a logical combinatio
 Then enable one or more functions to make the network worse, each for incoming (IN), outgoing (OUT)
 or both directions:
 
-1. **Lag**: hold packets for a while to emulate network latency.
+1. **Lag**: hold packets for a while to emulate network latency, optionally with jitter.
 2. **Drop**: randomly discard packets.
 3. **Throttle**: block traffic for a time frame, then send it all in one burst.
 4. **Duplicate**: send cloned copies right after the original packet.
 5. **Out of order**: shuffle the order of packets.
 6. **Tamper**: flip bits in the packet payload.
 7. **Set TCP RST**: randomly cut TCP connections.
-8. **Bandwidth**: cap the speed in KB/s.
+8. **Bandwidth**: cap download and upload speed in KB/s.
+
+Or pick a ready-made **network preset** (2G, 3G, 4G, weak Wi-Fi, satellite, offline, ...) that sets
+these for you.
 
 Fast internet is everywhere, yet unreliable networks are still a fact of life, especially on a
 phone that moves from Wi-Fi to cellular or into a lift. An app should not break because of one
@@ -119,14 +122,37 @@ testing tool.
 
 | Function | Parameters | Default (same as clumsy) |
 |---|---|---|
-| Lag | Delay 0–15000 ms | 50 ms |
+| Lag | Delay 0–15000 ms, Jitter ± ms | 50 ms, 0 |
 | Drop | Chance % | 10 |
 | Throttle | Time frame 0–1000 ms, Chance %, Drop throttled | 30 ms, 10 |
 | Duplicate | Count 2–50, Chance % | 2, 10 |
 | Out of order | Chance % | 10 |
 | Tamper | Chance %, Redo checksum | 10, yes |
 | Set TCP RST | Chance % | 0 |
-| Bandwidth | Limit KB/s | 10 |
+| Bandwidth | Download (IN) KB/s, Upload (OUT) KB/s | 10, 10 |
+
+**Network presets**
+
+The **NETWORK** row above the functions holds ready-made conditions. Picking one fills in Lag
+(with jitter), Drop and Bandwidth for both directions and turns the other functions off; the
+filter is kept. Changing any value afterwards shows *Custom*. Values are typical figures, not
+measurements of a real network. RTT and jitter are per round trip (each direction gets half).
+
+| Preset (`profile` key) | RTT | Jitter | Loss | Down / Up |
+|---|---|---|---|---|
+| Off (`off`) | — | — | — | — |
+| 2G (GPRS) (`2g`) | 600 ms | ±120 ms | 2% | 50 / 25 kbps |
+| EDGE (`edge`) | 400 ms | ±80 ms | 1.5% | 200 / 100 kbps |
+| 3G (`3g`) | 200 ms | ±40 ms | 1% | 750 / 250 kbps |
+| 4G / LTE (`4g`) | 60 ms | ±15 ms | 0.1% | 12 / 4 Mbps |
+| 5G (`5g`) | 30 ms | ±6 ms | 0% | 50 / 10 Mbps |
+| Weak Wi-Fi (`weak-wifi`) | 80 ms | ±30 ms | 1% | 1 Mbps / 500 kbps |
+| Congested Wi-Fi (`busy-wifi`) | 150 ms | ±80 ms | 5% | 2 / 1 Mbps |
+| Satellite (GEO) (`satellite`) | 650 ms | ±30 ms | 0.5% | 5 / 1 Mbps |
+| Offline (`offline`) | — | — | 100% | — |
+
+*Offline* keeps the network "connected" but lets nothing through, so requests time out instead of
+failing at once.
 
 **Indicators**
 
@@ -232,12 +258,13 @@ The reply is JSON on the `data=` line: `{"ok":true,"action":...,"status":{...}}`
 
 | Key (`--es`) | Value |
 |---|---|
-| `lag` | `<ms>` |
+| `lag` | `<ms>[:<jitter ms>]` |
 | `drop`, `ood`, `reset` | `<percent>` |
 | `throttle` | `<ms>:<percent>[:drop]` |
 | `duplicate` | `<count>:<percent>` |
 | `tamper` | `<percent>[:nochecksum]` |
-| `bandwidth` | `<KB/s>` |
+| `bandwidth` | `<KB/s>[:<upload KB/s>]` (one value = both) |
+| `profile` | a [network preset](#using-the-app) key: `3g`, `4g`, `offline`, ... (applied before the other keys) |
 | `<function>_dir` | `in` / `out` / `both` |
 | `off` | `lag,drop,...` or `all` |
 | `clear` | `true` = start from defaults |
