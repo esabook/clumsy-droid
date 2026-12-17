@@ -84,7 +84,8 @@ Atau build sendiri:
 ```sh
 ./gradlew assembleDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk
-./gradlew testDebugUnitTest   # unit test pipeline, filter, parser kontrol
+./gradlew testDebugUnitTest   # unit test pipeline, filter, parser kontrol, paket IPv4/IPv6, skenario
+ANDROID_SERIAL=emulator-5554 ./gradlew connectedDebugAndroidTest   # uji UI di satu perangkat atau emulator
 ```
 
 Butuh Android SDK 37 (compileSdk), JDK 17+. minSdk 26.

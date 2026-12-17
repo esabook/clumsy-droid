@@ -85,7 +85,8 @@ Or build it yourself:
 ```sh
 ./gradlew assembleDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk
-./gradlew testDebugUnitTest   # unit tests: pipeline, filter, control parser
+./gradlew testDebugUnitTest   # unit tests: pipeline, filter, control parser, IPv4/IPv6 packets, scenarios
+ANDROID_SERIAL=emulator-5554 ./gradlew connectedDebugAndroidTest   # UI tests on one device or emulator
 ```
 
 Needs Android SDK 37 (compileSdk) and JDK 17+; minSdk is 26.
