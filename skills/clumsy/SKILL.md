@@ -73,7 +73,7 @@ are asynchronous: wait ~2 s, then check `"running"` with `status`.
 | `clear` | `true` | Start from defaults (all off) before applying the rest |
 | `filter` | expression, or `all` to clear | Narrow to part of the app's traffic |
 | `profile` | `off` `2g` `edge` `3g` `4g` `5g` `weak-wifi` `busy-wifi` `satellite` `offline` | A network preset: sets lag+jitter, drop, bandwidth, turns other functions off, keeps the filter. Applied before the other keys, so `--es profile 3g --es lag 500` works |
-| `target` | package or `all` | Only with `start` |
+| `target` | package, up to 5 comma-separated (`com.a,com.b`), or `all` | Only with `start`; status also lists them in `targets` |
 
 Any value turns its function on; `<fn> off` or `off` turns it off. `in` = server → app,
 `out` = app → server. Percent values accept decimals (`2.5`).

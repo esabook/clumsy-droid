@@ -10,13 +10,21 @@ import org.json.JSONObject
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
-/** Persisted settings: the impairment config, the target app (null = all apps), saved profiles and scenarios. */
+/** Persisted settings: the impairment config, the target apps (none = all apps), saved profiles and scenarios. */
 object Settings {
     private const val FILE = "clumsy"
     private var loaded = false
 
-    private val _target = MutableStateFlow<String?>(null)
-    val target: StateFlow<String?> = _target
+    /** At most this many target apps at once. */
+    const val MAX_TARGETS = 5
+
+    private val _targets = MutableStateFlow<List<String>>(emptyList())
+    /** Package names of the apps the tunnel takes; empty means every app but this one. */
+    val targets: StateFlow<List<String>> = _targets
+
+    /** `com.a,com.b` (or `all`, blank) as a target list: trimmed, no duplicates, in order. */
+    fun parseTargets(text: String?): List<String> =
+        text.orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() && it != "all" }.distinct()
 
     private fun prefs(c: Context) = c.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
@@ -25,7 +33,9 @@ object Settings {
         if (loaded) return
         loaded = true
         Impairer.config = ClumsyConfig.fromJson(prefs(c).getString("config", null))
-        _target.value = prefs(c).getString("target", null)
+        // "target" (one package) is what versions before 0.3 stored
+        _targets.value = parseTargets(prefs(c).getString("targets", null) ?: prefs(c).getString("target", null))
+            .take(MAX_TARGETS)
         SavedProfiles.set(SavedProfiles.fromJson(
             prefs(c).getString("profiles", null)?.let { runCatching { JSONArray(it) }.getOrNull() }))
         SavedScenarios.set(SavedScenarios.fromJson(
@@ -54,15 +64,16 @@ object Settings {
     fun exportSetup(): String = JSONObject()
         .put("app", "clumsy")
         .put("version", 1)
-        .put("target", _target.value ?: "all")
+        .put("targets", JSONArray(_targets.value))
+        .put("target", _targets.value.joinToString(",").ifEmpty { "all" }) // for readers before 0.3
         .put("config", JSONObject(Impairer.config.toJson()))
         .put("profiles", SavedProfiles.toJson())
         .put("scenarios", SavedScenarios.toJson())
         .toString(2)
 
-    /** A parsed setup file. [target] is null when the file names none (keep the current one). */
+    /** A parsed setup file; [hasTarget] false when it names no target (the current one is kept). */
     class Setup(
-        val config: ClumsyConfig?, val target: String?, val hasTarget: Boolean,
+        val config: ClumsyConfig?, val targets: List<String>, val hasTarget: Boolean,
         val profiles: List<SavedProfiles.Saved>, val scenarios: List<SavedScenarios.Saved> = emptyList(),
     )
 
@@ -70,10 +81,11 @@ object Settings {
     fun parseSetup(text: String): Pair<Setup?, String?> {
         val o = try { JSONObject(text) } catch (_: Exception) { return null to "not a Clumsy setup file" }
         if (o.optString("app") != "clumsy") return null to "not a Clumsy setup file"
-        val target = o.optString("target").takeUnless { it.isBlank() || it == "all" }
+        val targets = o.optJSONArray("targets")?.let { a -> (0 until a.length()).map { a.optString(it) } }
+            ?.joinToString(",").let { parseTargets(it ?: o.optString("target")) }.take(MAX_TARGETS)
         return Setup(
             o.optJSONObject("config")?.let { ClumsyConfig.fromJson(it.toString()) },
-            target, o.has("target"),
+            targets, o.has("targets") || o.has("target"),
             SavedProfiles.fromJson(o.optJSONArray("profiles")),
             SavedScenarios.fromJson(o.optJSONArray("scenarios")),
         ) to null
@@ -94,7 +106,7 @@ object Settings {
         val (setup, err) = parseSetup(text)
         if (setup == null) return err
         setup.config?.let { setConfig(c, it) }
-        if (setup.hasTarget) setTarget(c, setup.target)
+        if (setup.hasTarget) setTargets(c, setup.targets)
         val list = mergeProfiles(SavedProfiles.list.value, setup.profiles)
         SavedProfiles.set(list)
         storeProfiles(c, list)
@@ -109,8 +121,9 @@ object Settings {
         prefs(c).edit().putString("config", cfg.toJson()).apply()
     }
 
-    fun setTarget(c: Context, pkg: String?) {
-        _target.value = pkg
-        prefs(c).edit().putString("target", pkg).apply()
+    fun setTargets(c: Context, pkgs: List<String>) {
+        val list = pkgs.distinct().take(MAX_TARGETS)
+        _targets.value = list
+        prefs(c).edit().putString("targets", list.joinToString(",")).remove("target").apply()
     }
 }

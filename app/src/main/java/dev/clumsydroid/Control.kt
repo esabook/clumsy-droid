@@ -53,9 +53,13 @@ object Control {
                     return fail("VPN consent missing: open Clumsy once and press Start, " +
                         "or run: adb shell appops set dev.clumsydroid ACTIVATE_VPN allow")
                 }
+                val targets = args["target"]?.let(Settings::parseTargets)
+                if (targets != null && targets.size > Settings.MAX_TARGETS) {
+                    return fail("target: at most ${Settings.MAX_TARGETS} apps, got ${targets.size}")
+                }
                 Settings.setConfig(context, parsed.config)
-                args["target"]?.let { Settings.setTarget(context, it.takeUnless { t -> t == "all" || t.isBlank() }) }
-                ClumsyVpnService.start(context, Settings.target.value)
+                targets?.let { Settings.setTargets(context, it) }
+                ClumsyVpnService.start(context, Settings.targets.value)
             }
             "scenario" -> {
                 if (!ClumsyVpnService.running.value) return fail("scenario needs the VPN running: start it first")
@@ -92,7 +96,7 @@ object Control {
             else -> return fail("unknown action '$action': use set, status, pause, resume, scenario, cancel, cut, capture, capture-stop, start or stop")
         }
         // A start/stop takes effect asynchronously; "running" reports the state before it.
-        val status = ControlArgs.status(ClumsyVpnService.running.value, Settings.target.value,
+        val status = ControlArgs.status(ClumsyVpnService.running.value, Settings.targets.value,
             dev.clumsydroid.impair.Impairer.config)
         val reply = "{\"ok\":true,\"action\":\"$act\",\"status\":$status}"
         Log.i(TAG, reply)

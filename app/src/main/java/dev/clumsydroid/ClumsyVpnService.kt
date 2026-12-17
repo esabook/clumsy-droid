@@ -76,12 +76,12 @@ class ClumsyVpnService : VpnService(), ProtectSocket {
         /** Resets every open connection of the target app, as when the device changes network. */
         fun cutAll(): Boolean = tunnel?.let { it.cutAll(); true } ?: false
 
-        /** [targetPackage] null means every app except clumsy-droid. Call after VpnService.prepare(). */
-        fun start(context: Context, targetPackage: String?) {
+        /** [targets] empty means every app except clumsy-droid. Call after VpnService.prepare(). */
+        fun start(context: Context, targets: List<String>) {
             context.startService(
                 Intent(context, ClumsyVpnService::class.java)
                     .setAction(ACTION_START)
-                    .putExtra(EXTRA_PACKAGE, targetPackage)
+                    .putStringArrayListExtra(EXTRA_PACKAGE, ArrayList(targets))
             )
         }
 
@@ -123,7 +123,7 @@ class ClumsyVpnService : VpnService(), ProtectSocket {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_START -> startTunnel(intent.getStringExtra(EXTRA_PACKAGE))
+            ACTION_START -> startTunnel(intent.getStringArrayListExtra(EXTRA_PACKAGE).orEmpty())
             ACTION_STOP -> exit()
             ACTION_PAUSE -> Impairer.paused = true
             ACTION_RESUME -> Impairer.paused = false
@@ -136,7 +136,7 @@ class ClumsyVpnService : VpnService(), ProtectSocket {
         return START_NOT_STICKY
     }
 
-    private fun startTunnel(target: String?) {
+    private fun startTunnel(targets: List<String>) {
         stopTunnel()
         Settings.load(this)
         ProtectSocketHolder.setProtectSocket(this)
@@ -154,12 +154,17 @@ class ClumsyVpnService : VpnService(), ProtectSocket {
             builder.addAddress("fd00:111:222::1", 128).addRoute("::", 0)
         }
 
-        try {
-            if (target != null) builder.addAllowedApplication(target)
-            else builder.addDisallowedApplication(packageName)
-        } catch (e: Exception) {
-            Log.e(TAG, "bad target $target", e)
-            return
+        if (targets.isEmpty()) {
+            builder.addDisallowedApplication(packageName)
+        } else {
+            // An uninstalled app is skipped; with none left the tunnel would take every app.
+            val added = targets.count { pkg ->
+                runCatching { builder.addAllowedApplication(pkg) }.onFailure { Log.w(TAG, "skipping target $pkg", it) }.isSuccess
+            }
+            if (added == 0) {
+                Log.e(TAG, "none of the targets is installed: $targets")
+                return
+            }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) builder.setMetered(false)
 
@@ -204,7 +209,7 @@ class ClumsyVpnService : VpnService(), ProtectSocket {
         // Keep the notification in step with the functions, pause and target, whoever changes them.
         statusJob?.cancel()
         statusJob = scope.launch {
-            combine(Impairer.configFlow, Impairer.pausedFlow, Settings.target, ScenarioRunner.state,
+            combine(Impairer.configFlow, Impairer.pausedFlow, Settings.targets, ScenarioRunner.state,
                 Capture.state.map { it?.file }.distinctUntilChanged()) { _, _, _, _, _ -> }
                 .collect {
                     if (_running.value) notifyStatus()
@@ -220,10 +225,15 @@ class ClumsyVpnService : VpnService(), ProtectSocket {
     private fun buildNotification(): Notification {
         val cfg = Impairer.config
         val paused = Impairer.paused
-        val target = Settings.target.value?.let { pkg ->
+        val names = Settings.targets.value.map { pkg ->
             try { packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString() }
             catch (_: Exception) { pkg }
-        } ?: "All apps"
+        }
+        val target = when {
+            names.isEmpty() -> "All apps"
+            names.size <= 2 -> names.joinToString(", ")
+            else -> "${names[0]}, ${names[1]} +${names.size - 2}"
+        }
         val active = Fn.entries.filter { cfg.sw(it).enabled }.joinToString(" · ") { fn ->
             val sw = cfg.sw(fn)
             val dir = when {

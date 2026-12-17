@@ -116,8 +116,13 @@ testing tool.
 
 ## Using the app
 
+The bottom bar has three tabs: **Clumsy** (snail, the controls below), **Traffic** (packet
+captures) and **Profiles** (presets, saved profiles, events, scenarios and setup export/import).
+
 1. **Target**: tap to open a full-screen app list (search by name or package; system apps are
-   tagged SYSTEM), or choose *All apps*. Together with Filter, this replaces clumsy's WinDivert filter.
+   tagged SYSTEM). Tick up to 5 apps, or choose *All apps*; DONE or BACK keeps the choice. A sixth
+   app is refused with a warning at the top of the screen. Together with Filter, this replaces
+   clumsy's WinDivert filter.
 2. **Filter** (optional): limit the disturbance to certain servers, ports or protocols of the
    target app. Empty means all of the app's traffic. See [Filter](#filter).
 3. **Start**: the first time, Android asks for VPN permission. The **?** key next to it opens this README.
@@ -160,7 +165,7 @@ failing at once.
 
 **Saved profiles, events and scenarios**
 
-The **NETWORK** page (the key at the end of the NETWORK row) also has:
+The **Profiles** tab (also opened by the key at the end of the NETWORK row) also has:
 
 - **Saved**: type a name under *save current settings as…* to keep every function's switches and
   values (without the filter). Tap a saved profile to apply it; ✕ (tapped twice) deletes it.
@@ -177,13 +182,13 @@ The **NETWORK** page (the key at the end of the NETWORK row) also has:
 - **IP version**: *IPv4 only* behaves like a network without IPv6: IPv6 is dropped and DNS AAAA
   lookups are answered empty, to test that the app works on IPv4-only networks. The NETWORK row
   shows *IPv4 only* while it is on.
-- **Setup**: EXPORT writes the settings, target app, saved profiles and scenarios to one JSON file;
+- **Setup**: EXPORT writes the settings, target apps, saved profiles and scenarios to one JSON file;
   IMPORT reads one back (it replaces the settings and target, and adds the profiles and scenarios).
 
 **Packet capture**
 
 The **CAPTURE** row records the target app's packets to a `.pcap` file (raw IP, opens in
-Wireshark): ● starts, ■ stops, and the list key opens the saved captures. Tap a capture for SHARE
+Wireshark): ● starts, ■ stops, and the list key opens the saved captures (the **Traffic** tab). Tap a capture for SHARE
 or DELETE (tapped twice). Outgoing packets are recorded as the app sent them and incoming ones as it
 received them, so a capture shows the network the app experienced; up to 100 MB per file.
 
@@ -313,7 +318,7 @@ The reply is JSON on the `data=` line: `{"ok":true,"action":...,"status":{...}}`
 | `<function>_dir` | `in` / `out` / `both` |
 | `off` | `lag,drop,...` or `all` |
 | `clear` | `true` = start from defaults |
-| `target` (`start` only) | package name, or `all` |
+| `target` (`start` only) | package name, up to 5 separated by commas (`com.a,com.b`), or `all` |
 | `filter` | a [filter](#filter) expression, or `all` to clear it |
 
 Any value turns its function on; `off` turns it off.

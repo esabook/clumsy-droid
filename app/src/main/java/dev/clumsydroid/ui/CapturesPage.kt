@@ -24,7 +24,7 @@ import java.util.Date
 
 /** Recorded .pcap files, newest first. Tap one for SHARE and DELETE. */
 @Composable
-fun CapturesPage(onBack: () -> Unit, embedded: Boolean = false) {
+fun CapturesPage(onBack: (() -> Unit)?, embedded: Boolean = false) {
     val context = LocalContext.current
     val running by ClumsyVpnService.running.collectAsState()
     val rec by Capture.state.collectAsState()
@@ -33,7 +33,7 @@ fun CapturesPage(onBack: () -> Unit, embedded: Boolean = false) {
     var armed by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(rec?.file) { files = Capture.list(context.filesDir) }
 
-    PageFrame("Captures", onBack, embedded, actions = {
+    PageFrame(if (onBack == null) "Traffic" else "Captures", onBack, embedded, actions = {
         val r = rec
         if (r != null) HwKey("STOP", true, { Capture.stop() }, fontSize = 10.sp, hPad = 10.dp)
         else HwKey("REC", false, { Capture.start(context.filesDir) }, led = false, fontSize = 10.sp, hPad = 10.dp)

@@ -1,5 +1,10 @@
 package dev.clumsydroid.ui
 
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -38,30 +43,37 @@ enum class Page { MAIN, TARGET, FILTER, NETWORK, CAPTURES }
 @Composable
 fun PageFrame(
     title: String,
-    onBack: () -> Unit,
+    onBack: (() -> Unit)?,
     embedded: Boolean,
     actions: @Composable RowScope.() -> Unit = {},
+    scroll: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    if (!embedded) BackHandler(onBack = onBack)
+    if (!embedded && onBack != null) BackHandler(onBack = onBack)
+    // A page without BACK is a tab: the bottom bar below it takes the bottom inset.
+    val insets = if (onBack == null) WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+    else WindowInsets.safeDrawing
     val outer = if (embedded) Modifier.fillMaxWidth()
-    else Modifier.fillMaxSize().background(Hw.Background).safeDrawingPadding().imePadding()
+    else Modifier.fillMaxSize().background(Hw.Background).windowInsetsPadding(insets).imePadding()
     Column(outer) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = if (embedded) 0.dp else 10.dp, vertical = 8.dp),
+            Modifier.fillMaxWidth().padding(horizontal = if (embedded) 0.dp else 10.dp, vertical = 8.dp)
+                .heightIn(min = 30.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            HwKey("BACK", false, onBack, led = false, fontSize = 10.sp, hPad = 10.dp)
-            Spacer(Modifier.width(4.dp))
+            if (onBack != null) {
+                HwKey("BACK", false, onBack, led = false, fontSize = 10.sp, hPad = 10.dp)
+                Spacer(Modifier.width(4.dp))
+            } else Spacer(Modifier.width(4.dp))
             Text(title, color = Hw.Text, fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f),
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             actions()
         }
         Column(
             (if (embedded) Modifier.fillMaxWidth().heightIn(max = 470.dp) else Modifier.fillMaxSize())
-                .verticalScroll(rememberScrollState())
-                .padding(bottom = 12.dp),
+                .then(if (scroll) Modifier.verticalScroll(rememberScrollState()) else Modifier)
+                .padding(bottom = if (scroll) 12.dp else 0.dp),
             content = content,
         )
     }
@@ -99,7 +111,7 @@ fun ListRow(
                 Text(title, color = if (selected) Hw.Accent else if (enabled) Hw.Text else Hw.TextDim, fontSize = 13.sp,
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium, maxLines = 1,
                     overflow = TextOverflow.Ellipsis)
-                Text(subtitle, style = Hw.Label.copy(fontFamily = Hw.Mono), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(subtitle, style = Hw.Label, maxLines = 4, overflow = TextOverflow.Ellipsis)
             }
             if (selected) Led(true, size = 6.dp)
             trailing?.invoke(this)

@@ -40,7 +40,7 @@ class ControlArgsTest {
         assertEquals(500, p.lagMs)
         assertEquals(0.1, p.dropChance, 0.0)
         assertTrue(p.sw(Fn.BANDWIDTH).enabled)
-        assertTrue(ControlArgs.status(true, null, NetProfiles.byKey("edge")!!.apply(base)).contains("\"profile\":\"edge\""))
+        assertTrue(ControlArgs.status(true, emptyList(), NetProfiles.byKey("edge")!!.apply(base)).contains("\"profile\":\"edge\""))
         for (bad in listOf(mapOf("profile" to "6g"), mapOf("lag" to "100:x"), mapOf("lag" to "1:2:3"), mapOf("bandwidth" to "1:2:3"))) {
             val r = ControlArgs.apply(base, bad)
             assertFalse(bad.toString(), r.errors.isEmpty())

@@ -87,14 +87,38 @@ fun AppIcon(pkg: String, size: Int = 36) {
     else Box(Modifier.size(size.dp).background(Hw.Field, RoundedCornerShape(8.dp)))
 }
 
-/** Full-screen target picker: search by name or package; "All apps" first. */
+/**
+ * Full-screen target picker: up to [max] apps, searchable by name or package. "All apps" (none
+ * picked) first, then the picked apps, then the rest. Leaving the screen (BACK, DONE or the
+ * system back) hands the choice to [onDone].
+ */
 @Composable
-fun AppPickerScreen(apps: List<AppEntry>?, current: String?, onPick: (String?) -> Unit, onClose: () -> Unit) {
-    BackHandler(onBack = onClose)
+fun AppPickerScreen(
+    apps: List<AppEntry>?,
+    current: List<String>,
+    onDone: (List<String>) -> Unit,
+    max: Int = dev.clumsydroid.Settings.MAX_TARGETS,
+) {
+    var picked by remember { mutableStateOf(current) }
+    BackHandler { onDone(picked) }
     var query by remember { mutableStateOf("") }
     val q = query.trim().lowercase()
+    // Apps picked when the screen opened come first; the order then stays put while tapping.
     val shown = remember(apps, q) {
-        apps.orEmpty().filter { q.isEmpty() || it.label.lowercase().contains(q) || it.pkg.lowercase().contains(q) }
+        apps.orEmpty()
+            .filter { q.isEmpty() || it.label.lowercase().contains(q) || it.pkg.lowercase().contains(q) }
+            .sortedBy { if (it.pkg in current) current.indexOf(it.pkg) else Int.MAX_VALUE } // stable: keeps the rest in order
+    }
+
+    fun toggle(pkg: String) {
+        picked = when {
+            pkg in picked -> picked - pkg
+            picked.size >= max -> {
+                TopToast.show("Up to $max apps at a time. Remove one first.", ToastType.WARNING)
+                picked
+            }
+            else -> picked + pkg
+        }
     }
 
     Column(
@@ -108,9 +132,13 @@ fun AppPickerScreen(apps: List<AppEntry>?, current: String?, onPick: (String?) -
             Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            HwKey("BACK", false, onClose, led = false, fontSize = 10.sp, hPad = 10.dp)
+            HwKey("BACK", false, { onDone(picked) }, led = false, fontSize = 10.sp, hPad = 10.dp)
             Spacer(Modifier.width(12.dp))
-            Text("Target app", color = Hw.Text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Text("Target apps", color = Hw.Text, fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(if (picked.isEmpty()) "ALL" else "${picked.size}/$max", style = Hw.Counter,
+                modifier = Modifier.padding(horizontal = 8.dp))
+            HwKey("DONE", picked != current, { onDone(picked) }, led = false, fontSize = 10.sp, hPad = 10.dp)
         }
 
         // Search
@@ -124,7 +152,8 @@ fun AppPickerScreen(apps: List<AppEntry>?, current: String?, onPick: (String?) -
                 .padding(horizontal = 12.dp),
             contentAlignment = Alignment.CenterStart,
         ) {
-            if (query.isEmpty()) Text("Search name or package", style = Hw.Value.copy(color = Hw.TextDim))
+            if (query.isEmpty()) Text("Search name or package", style = Hw.Value.copy(color = Hw.TextDim),
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
             BasicTextField(
                 value = query,
                 onValueChange = { query = it },
@@ -145,8 +174,8 @@ fun AppPickerScreen(apps: List<AppEntry>?, current: String?, onPick: (String?) -
             if (q.isEmpty()) {
                 item("__all") {
                     PickerRow(
-                        selected = current == null,
-                        onClick = { onPick(null) },
+                        selected = picked.isEmpty(),
+                        onClick = { picked = emptyList() },
                         icon = {
                             Box(
                                 Modifier.size(36.dp).background(Hw.Key, RoundedCornerShape(8.dp)),
@@ -154,15 +183,15 @@ fun AppPickerScreen(apps: List<AppEntry>?, current: String?, onPick: (String?) -
                             ) { Text("*", color = Hw.Text, fontSize = 16.sp, fontWeight = FontWeight.Bold) }
                         },
                         title = "All apps",
-                        subtitle = "every app except clumsy-droid",
+                        subtitle = "every app except Clumsy",
                         tag = null,
                     )
                 }
             }
             items(shown, key = { it.pkg }) { app ->
                 PickerRow(
-                    selected = app.pkg == current,
-                    onClick = { onPick(app.pkg) },
+                    selected = app.pkg in picked,
+                    onClick = { toggle(app.pkg) },
                     icon = { AppIcon(app.pkg) },
                     title = app.label,
                     subtitle = app.pkg,
@@ -199,8 +228,8 @@ private fun PickerRow(
             Column(Modifier.weight(1f)) {
                 Text(title, color = if (selected) Hw.Accent else Hw.Text, fontSize = 14.sp,
                     fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(subtitle, style = Hw.Label.copy(fontFamily = Hw.Mono, fontSize = 11.sp),
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(subtitle, style = Hw.Label.copy(fontSize = 11.sp),
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
             if (tag != null) {
                 Text(

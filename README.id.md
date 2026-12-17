@@ -115,8 +115,13 @@ tapi tidak masalah untuk tool pengujian internal.
 
 ## Pemakaian (layar)
 
+Bar bawah punya tiga tab: **Clumsy** (siput, kontrol di bawah ini), **Traffic** (rekaman paket),
+dan **Profiles** (preset, profil tersimpan, event, skenario, serta export/import setup).
+
 1. **Target**: ketuk untuk membuka daftar aplikasi layar penuh (cari berdasarkan nama atau package;
-   aplikasi sistem diberi tag SYSTEM), atau pilih *All apps*. Bersama Filter, ini pengganti filter WinDivert di clumsy.
+   aplikasi sistem diberi tag SYSTEM). Centang hingga 5 aplikasi, atau pilih *All apps*; DONE atau
+   BACK menyimpan pilihan. Aplikasi keenam ditolak dengan peringatan di atas layar. Bersama Filter,
+   ini pengganti filter WinDivert di clumsy.
 2. **Filter** (opsional): batasi gangguan ke server, port, atau protokol tertentu dari aplikasi target.
    Kosong berarti semua traffic aplikasi. Lihat [Filter](#filter).
 3. **Start**: pertama kali muncul dialog izin VPN. Tombol **?** di sebelahnya membuka README (versi Inggris; versi ini ada di `README.id.md`).
@@ -159,7 +164,7 @@ timeout alih-alih langsung gagal.
 
 **Profil tersimpan, event, dan skenario**
 
-Halaman **NETWORK** (tombol di ujung baris NETWORK) juga berisi:
+Tab **Profiles** (juga dibuka lewat tombol di ujung baris NETWORK) juga berisi:
 
 - **Saved**: ketik nama di *save current settings as…* untuk menyimpan saklar dan nilai semua
   fungsi (tanpa filter). Ketuk profil untuk menerapkannya; ✕ (ketuk dua kali) menghapusnya.
@@ -176,13 +181,13 @@ Halaman **NETWORK** (tombol di ujung baris NETWORK) juga berisi:
 - **IP version**: *IPv4 only* meniru jaringan tanpa IPv6: IPv6 dibuang dan query DNS AAAA dijawab
   kosong, untuk menguji apakah aplikasi tetap jalan di jaringan IPv4 saja. Baris NETWORK
   menampilkan *IPv4 only* selama aktif.
-- **Setup**: EXPORT menulis pengaturan, aplikasi target, profil, dan skenario tersimpan ke satu file
+- **Setup**: EXPORT menulis pengaturan, aplikasi target (hingga 5), profil, dan skenario tersimpan ke satu file
   JSON; IMPORT membacanya kembali (pengaturan dan target diganti, profil dan skenario ditambahkan).
 
 **Rekam paket (PCAP)**
 
 Baris **CAPTURE** merekam paket aplikasi target ke file `.pcap` (raw IP, bisa dibuka di
-Wireshark): ● mulai, ■ berhenti, dan tombol daftar membuka rekaman tersimpan. Ketuk rekaman untuk
+Wireshark): ● mulai, ■ berhenti, dan tombol daftar membuka rekaman tersimpan (tab **Traffic**). Ketuk rekaman untuk
 SHARE atau DELETE (ketuk dua kali). Paket keluar direkam seperti yang dikirim aplikasi, paket masuk
 seperti yang diterima aplikasi, jadi rekaman menunjukkan jaringan yang dialami aplikasi; maksimal
 100 MB per file.
@@ -315,7 +320,7 @@ Balasan ada di `data=` sebagai JSON: `{"ok":true,"action":...,"status":{...}}` a
 | `<fungsi>_dir` | `in` / `out` / `both` |
 | `off` | `lag,drop,...` atau `all` |
 | `clear` | `true` = mulai dari default |
-| `target` (hanya `start`) | nama package, atau `all` |
+| `target` (hanya `start`) | nama package, hingga 5 dipisah koma (`com.a,com.b`), atau `all` |
 | `filter` | ekspresi [filter](#filter), atau `all` untuk menghapus |
 
 Nilai apa pun menyalakan fungsinya; `off` mematikannya.

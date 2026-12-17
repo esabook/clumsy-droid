@@ -1,5 +1,9 @@
 package dev.clumsydroid.ui
 
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -97,12 +101,12 @@ fun FilterField(cfg: ClumsyConfig, update: (ClumsyConfig) -> Unit, onPresets: ()
                 error = Filter.check(t)
                 if (error == null) update(cfg.copy(filter = Filter.normalize(t)))
                 error == null
-            }, Modifier.weight(1f), text = true, placeholder = "all traffic · e.g. udp port 7777, host api.example.com")
+            }, Modifier.weight(1f), text = true, placeholder = "all traffic")
             IconKey(HwIcon.LIST, "Filter presets", false, onPresets)
         }
         error?.let {
             Spacer(Modifier.height(3.dp))
-            Text(it, color = Hw.Danger, fontSize = 10.sp, fontFamily = Hw.Mono)
+            Text(it, color = Hw.Danger, fontSize = 10.sp)
         }
     }
 }
@@ -130,8 +134,10 @@ private fun NetworkRow(cfg: ClumsyConfig, onOpen: () -> Unit) {
     val preset = NetProfiles.match(cfg)
     val mine = if (preset == null) saved.firstOrNull { it.matches(cfg) } else null
     val shape = RoundedCornerShape(8.dp)
+    BoxWithConstraints {
+    val labelW = rackLabelWidth(maxWidth)
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text("NETWORK", style = Hw.Label, modifier = Modifier.width(112.dp))
+        Text("NETWORK", style = Hw.Label, modifier = Modifier.width(labelW), maxLines = 1)
         Column(
             Modifier
                 .weight(1f)
@@ -142,19 +148,21 @@ private fun NetworkRow(cfg: ClumsyConfig, onOpen: () -> Unit) {
             val s = scenario
             if (s != null) {
                 Text("▶ ${s.name}", color = Hw.Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Text("${s.index + 1}/${s.total} · ${s.step} · ${countdown(s.stepEndsAt)}",
-                    style = Hw.Label.copy(fontFamily = Hw.Mono), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    style = Hw.Counter, maxLines = 2, overflow = TextOverflow.Ellipsis)
             } else {
                 val name = preset?.name ?: mine?.name ?: "Custom"
                 Text(name, color = if ((preset != null && preset.key != "off") || mine != null) Hw.Accent else Hw.Text,
-                    fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 val detail = preset?.summary ?: if (mine != null) "saved profile" else "set by the functions below"
+                // Up to three lines: an RTT, loss and bandwidth summary must not lose its end.
                 Text(if (cfg.ipv4Only) "IPv4 only · $detail" else detail,
-                    style = Hw.Label.copy(fontFamily = Hw.Mono), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    style = Hw.Label, maxLines = 3, overflow = TextOverflow.Ellipsis)
             }
         }
         IconKey(HwIcon.LIST, "Network presets, events and scenarios", scenario != null, onOpen)
+    }
     }
 }
 
@@ -175,20 +183,23 @@ fun CaptureRow(running: Boolean, onOpen: () -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val rec by Capture.state.collectAsState()
     val r = rec
+    BoxWithConstraints {
+    val labelW = rackLabelWidth(maxWidth)
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text("CAPTURE", style = Hw.Label, modifier = Modifier.width(112.dp))
+        Text("CAPTURE", style = Hw.Label, modifier = Modifier.width(labelW), maxLines = 1)
         Text(
             when {
                 r != null -> "● REC ${formatSize(r.bytes)} · ${r.packets} pkts"
                 running -> "not recording"
                 else -> "start the VPN to record"
             },
-            color = if (r != null) Hw.Danger else Hw.TextDim, fontSize = 11.sp, fontFamily = Hw.Mono,
-            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+            color = if (r != null) Hw.Danger else Hw.TextDim, style = Hw.Counter.copy(fontSize = 11.sp),
+            maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
         )
         IconKey(if (r != null) HwIcon.STOP else HwIcon.REC, if (r != null) "Stop recording" else "Record a pcap",
             r != null, { if (r != null) Capture.stop() else if (running) Capture.start(context.filesDir) })
         IconKey(HwIcon.LIST, "Saved captures", false, onOpen)
+    }
     }
 }
 
@@ -210,15 +221,15 @@ private fun FunctionRow(fn: Fn, cfg: ClumsyConfig, hits: Long, update: (ClumsyCo
         if (hits > lastHits && on) { flash = true; delay(160); flash = false }
         lastHits = hits
     }
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            HwKey(SHORT_TITLE[fn] ?: fn.title.uppercase(), on, { update(cfg.with(fn, sw.copy(enabled = !on))) },
-                Modifier.width(112.dp), flash = flash, fontSize = 10.sp, hPad = 10.dp, alignStart = true)
-            HwKey("IN", on && sw.inbound, { update(cfg.with(fn, sw.copy(inbound = !sw.inbound))) },
-                Modifier.width(40.dp), led = false, armed = sw.inbound, fontSize = 10.sp, hPad = 0.dp)
-            HwKey("OUT", on && sw.outbound, { update(cfg.with(fn, sw.copy(outbound = !sw.outbound))) },
-                Modifier.width(46.dp), led = false, armed = sw.outbound, fontSize = 10.sp, hPad = 0.dp)
-            Spacer(Modifier.width(2.dp))
+    BoxWithConstraints(modifier) {
+    // Values sit right of the keys when they fit, else on a line of their own underneath.
+    val keyW = rackLabelWidth(maxWidth)
+    val count = if (fn in TWO_VALUES) 2 else 1
+    val minValue = 74.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+    val inline = maxWidth - keyW - 40.dp - 46.dp - 20.dp >= minValue * count + 6.dp * (count - 1)
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        @Composable
+        fun RowScope.Values() {
             val m = Modifier.weight(1f)
             when (fn) {
                 Fn.LAG -> {
@@ -243,13 +254,29 @@ private fun FunctionRow(fn: Fn, cfg: ClumsyConfig, hits: Long, update: (ClumsyCo
                 }
             }
         }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            HwKey(SHORT_TITLE[fn] ?: fn.title.uppercase(), on, { update(cfg.with(fn, sw.copy(enabled = !on))) },
+                Modifier.width(keyW),
+                flash = flash, fontSize = 10.sp, hPad = 10.dp, alignStart = true)
+            HwKey("IN", on && sw.inbound, { update(cfg.with(fn, sw.copy(inbound = !sw.inbound))) },
+                Modifier.width(40.dp), led = false, armed = sw.inbound, fontSize = 10.sp, hPad = 0.dp)
+            HwKey("OUT", on && sw.outbound, { update(cfg.with(fn, sw.copy(outbound = !sw.outbound))) },
+                Modifier.width(46.dp), led = false, armed = sw.outbound, fontSize = 10.sp, hPad = 0.dp)
+            if (inline) {
+                Spacer(Modifier.width(2.dp))
+                Values()
+            }
+        }
+        if (!inline) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) { Values() }
+        }
         val option: Pair<String, Boolean>? = when (fn) {
             Fn.THROTTLE -> "DROP THROTTLED" to cfg.throttleDrop
             Fn.TAMPER -> "REDO CHECKSUM" to cfg.tamperChecksum
             else -> null
         }
         if (option != null) {
-            Row(Modifier.padding(start = 118.dp)) {
+            Row(Modifier.padding(start = if (inline) keyW + 6.dp else 0.dp)) {
                 HwKey(option.first, on && option.second, {
                     update(if (fn == Fn.THROTTLE) cfg.copy(throttleDrop = !cfg.throttleDrop)
                     else cfg.copy(tamperChecksum = !cfg.tamperChecksum))
@@ -257,7 +284,13 @@ private fun FunctionRow(fn: Fn, cfg: ClumsyConfig, hits: Long, update: (ClumsyCo
             }
         }
     }
+    }
 }
+
+private val TWO_VALUES = setOf(Fn.LAG, Fn.THROTTLE, Fn.DUPLICATE, Fn.BANDWIDTH)
+
+/** Width of the name key and of the NETWORK / CAPTURE labels: narrower on a narrow screen. */
+fun rackLabelWidth(rowWidth: Dp): Dp = if (rowWidth < 300.dp) 88.dp else 112.dp
 
 private val SHORT_TITLE = mapOf(Fn.OOD to "OUT OF ORDER", Fn.RESET to "TCP RST")
 

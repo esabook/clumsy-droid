@@ -1,6 +1,20 @@
 package dev.clumsydroid
 
 import android.app.Activity
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.runtime.saveable.rememberSaveable
+import dev.clumsydroid.impair.Capture
+import dev.clumsydroid.ui.NavBar
+import dev.clumsydroid.ui.Tab
+import dev.clumsydroid.ui.ToastType
+import dev.clumsydroid.ui.TopToast
+import dev.clumsydroid.ui.TopToastHost
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color as AColor
@@ -143,10 +157,12 @@ private fun ClumsyScreen() {
     val running by ClumsyVpnService.running.collectAsState()
     // Both can also change from adb (see Control.kt), so the screen observes them.
     val cfg by Impairer.configFlow.collectAsState()
-    val target by Settings.target.collectAsState()
+    val targets by Settings.targets.collectAsState()
     var apps by remember { mutableStateOf<List<AppEntry>?>(null) }
-    var page by remember { mutableStateOf(Page.MAIN) }
+    var tab by rememberSaveable { mutableStateOf(Tab.HOME) }
+    var page by rememberSaveable { mutableStateOf(Page.MAIN) }  // a full-screen sub-page over the tabs
     val paused by Impairer.pausedFlow.collectAsState()
+    val recording by Capture.state.collectAsState()
     val (hits, packets) = rememberCounters(running)
 
     LaunchedEffect(Unit) {
@@ -156,7 +172,7 @@ private fun ClumsyScreen() {
     fun update(new: ClumsyConfig) = Settings.setConfig(context, new)
 
     val vpnPermission = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        if (it.resultCode == Activity.RESULT_OK) ClumsyVpnService.start(context, target)
+        if (it.resultCode == Activity.RESULT_OK) ClumsyVpnService.start(context, Settings.targets.value)
     }
 
     val notifyPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
@@ -166,16 +182,16 @@ private fun ClumsyScreen() {
         if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
             != PackageManager.PERMISSION_GRANTED) notifyPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         val prepare = VpnService.prepare(context)
-        if (prepare != null) vpnPermission.launch(prepare) else ClumsyVpnService.start(context, target)
+        if (prepare != null) vpnPermission.launch(prepare) else ClumsyVpnService.start(context, Settings.targets.value)
     }
 
-    // Export / import of the whole setup (NetworkPage).
+    // Export / import of the whole setup (Profiles tab).
     val exporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) {
             val ok = runCatching {
                 context.contentResolver.openOutputStream(uri)!!.use { it.write(Settings.exportSetup().toByteArray()) }
             }.isSuccess
-            Toast.makeText(context, if (ok) "Setup exported" else "Export failed", Toast.LENGTH_SHORT).show()
+            if (ok) TopToast.show("Setup exported", ToastType.SUCCESS) else TopToast.show("Export failed", ToastType.ERROR)
         }
     }
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -183,36 +199,71 @@ private fun ClumsyScreen() {
             val text = runCatching { context.contentResolver.openInputStream(uri)!!.use { it.readBytes().decodeToString() } }
                 .getOrNull()
             val err = if (text == null) "could not read the file" else Settings.importSetup(context, text)
-            if (err == null && running) ClumsyVpnService.start(context, Settings.target.value)
-            Toast.makeText(context, err?.let { "Import failed: $it" } ?: "Setup imported", Toast.LENGTH_SHORT).show()
+            if (err == null && running) ClumsyVpnService.start(context, Settings.targets.value)
+            if (err == null) TopToast.show("Setup imported", ToastType.SUCCESS)
+            else TopToast.show("Import failed: $err", ToastType.ERROR)
         }
     }
 
-    val back = { page = Page.MAIN }
-    when (page) {
-        Page.TARGET -> {
-            AppPickerScreen(apps, target, onPick = { pkg ->
+    Box(Modifier.fillMaxSize()) {
+        val back = { page = Page.MAIN }
+        when (page) {
+            Page.TARGET -> AppPickerScreen(apps, targets, onDone = { picked ->
                 page = Page.MAIN
-                Settings.setTarget(context, pkg)
-                if (running) ClumsyVpnService.start(context, pkg) // reapplies the per-app route
-            }, onClose = back)
-            return
+                if (picked != targets) {
+                    Settings.setTargets(context, picked)
+                    if (running) ClumsyVpnService.start(context, picked) // reapplies the per-app route
+                }
+            })
+            Page.FILTER -> FilterPage(cfg.filter, { update(cfg.copy(filter = it)); page = Page.MAIN }, back)
+            // Older routes, now tabs.
+            Page.NETWORK, Page.CAPTURES, Page.MAIN -> Column(Modifier.fillMaxSize()) {
+                // The system back from another tab goes home first.
+                BackHandler(enabled = tab != Tab.HOME) { tab = Tab.HOME }
+                Box(Modifier.weight(1f)) {
+                    when (tab) {
+                        Tab.HOME -> HomeTab(
+                            running, paused, packets, apps, targets, cfg, hits, ::update,
+                            onStartStop = { if (running) ClumsyVpnService.stop(context) else startVpn() },
+                            onTargets = { page = Page.TARGET },
+                            onFilterPresets = { page = Page.FILTER },
+                            onCaptures = { tab = Tab.TRAFFIC },
+                            onNetwork = { tab = Tab.PROFILES },
+                        )
+                        Tab.TRAFFIC -> CapturesPage(onBack = null)
+                        Tab.PROFILES -> NetworkPage(cfg, ::update, onBack = null,
+                            onExport = { exporter.launch("clumsy-setup.json") },
+                            onImport = { importer.launch(arrayOf("*/*")) })
+                    }
+                }
+                NavBar(tab, { tab = it }, running = running, recording = recording != null)
+            }
         }
-        Page.FILTER -> { FilterPage(cfg.filter, { update(cfg.copy(filter = it)); page = Page.MAIN }, back); return }
-        Page.NETWORK -> {
-            NetworkPage(cfg, ::update, back,
-                onExport = { exporter.launch("clumsy-setup.json") },
-                onImport = { importer.launch(arrayOf("*/*")) })
-            return
-        }
-        Page.CAPTURES -> { CapturesPage(back); return }
-        Page.MAIN -> {}
+        TopToastHost()
     }
+}
 
+/** The controls: header with START / STOP, targets, filter and capture, then the function rack. */
+@Composable
+private fun HomeTab(
+    running: Boolean,
+    paused: Boolean,
+    packets: Pair<Long, Long>,
+    apps: List<AppEntry>?,
+    targets: List<String>,
+    cfg: ClumsyConfig,
+    hits: List<Long>,
+    update: (ClumsyConfig) -> Unit,
+    onStartStop: () -> Unit,
+    onTargets: () -> Unit,
+    onFilterPresets: () -> Unit,
+    onCaptures: () -> Unit,
+    onNetwork: () -> Unit,
+) {
     Column(
         Modifier
             .fillMaxSize()
-            .safeDrawingPadding()
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
             .imePadding()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 10.dp, vertical = 8.dp),
@@ -235,43 +286,42 @@ private fun ClumsyScreen() {
                                     paused -> "PAUSED · IN ${packets.first} · OUT ${packets.second}"
                                     else -> "IN ${packets.first} · OUT ${packets.second}"
                                 },
-                                style = Hw.Label.copy(fontFamily = Hw.Mono),
+                                style = Hw.Counter,
                             )
                         }
                     }
+                    val context = LocalContext.current
                     IconKey(HwIcon.HELP, "Help: open the README on GitHub", false, {
                         try {
                             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(HELP_URL)))
                         } catch (_: android.content.ActivityNotFoundException) {
-                            Toast.makeText(context, HELP_URL, Toast.LENGTH_LONG).show()
+                            TopToast.show(HELP_URL, ToastType.INFO)
                         }
                     }, size = 36.dp)
                     Spacer(Modifier.width(8.dp))
-                    HwKey(if (running) "STOP" else "START", running,
-                        { if (running) ClumsyVpnService.stop(context) else startVpn() },
-                        height = 36.dp, bold = true)
+                    HwKey(if (running) "STOP" else "START", running, onStartStop, height = 36.dp, bold = true)
                 }
-                // Target: Android's stand-in for clumsy's WinDivert filter.
-                TargetField(apps, target) { page = Page.TARGET }
-                // Narrower still: one server, port or protocol of that app.
-                FilterField(cfg, ::update, onPresets = { page = Page.FILTER })
-                CaptureRow(running) { page = Page.CAPTURES }
+                // Targets: Android's stand-in for clumsy's WinDivert filter.
+                TargetField(apps, targets, onTargets)
+                // Narrower still: one server, port or protocol of those apps.
+                FilterField(cfg, update, onPresets = onFilterPresets)
+                CaptureRow(running, onCaptures)
             }
         }
 
         // Functions: one rack row each, in clumsy's order.
         HwPanel(Modifier.fillMaxWidth()) {
-            FunctionRack(cfg, hits, ::update, onNetwork = { page = Page.NETWORK })
+            FunctionRack(cfg, hits, update, onNetwork = onNetwork)
         }
     }
 }
 
-/** Shows the current target; opens the full-screen picker. */
+/** Shows the current targets; opens the full-screen picker. */
 @Composable
-private fun TargetField(apps: List<AppEntry>?, target: String?, onOpen: () -> Unit) {
-    val app = target?.let { t -> apps?.firstOrNull { it.pkg == t } }
+private fun TargetField(apps: List<AppEntry>?, targets: List<String>, onOpen: () -> Unit) {
+    fun label(pkg: String) = apps?.firstOrNull { it.pkg == pkg }?.label ?: pkg
     Column {
-        Text("TARGET", style = Hw.Label)
+        Text(if (targets.size > 1) "TARGETS · ${targets.size}" else "TARGET", style = Hw.Label)
         Spacer(Modifier.height(4.dp))
         Row(
             Modifier
@@ -282,12 +332,25 @@ private fun TargetField(apps: List<AppEntry>?, target: String?, onOpen: () -> Un
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            if (target != null) AppIcon(target, size = 26)
+            if (targets.isNotEmpty()) {
+                // Overlapping icons, like a stack of cards.
+                val icon = if (targets.size == 1) 26 else 22
+                Box(Modifier.width((icon + (targets.size - 1) * 9).dp).height(icon.dp)) {
+                    targets.forEachIndexed { i, pkg ->
+                        Box(Modifier.offset(x = (i * 9).dp)) { AppIcon(pkg, size = icon) }
+                    }
+                }
+            }
             Column(Modifier.weight(1f)) {
-                Text(app?.label ?: target ?: "All apps", style = Hw.Value.copy(fontSize = 13.sp),
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (target != null) Text(target, style = Hw.Label.copy(fontFamily = Hw.Mono),
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                when (targets.size) {
+                    0 -> Text("All apps", style = Hw.Value.copy(fontSize = 13.sp))
+                    1 -> {
+                        Text(label(targets[0]), style = Hw.Value.copy(fontSize = 13.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(targets[0], style = Hw.Label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    // Wraps instead of cutting names off.
+                    else -> Text(targets.joinToString(", ") { label(it) }, style = Hw.Value.copy(fontSize = 13.sp))
+                }
             }
             Text("CHANGE", style = Hw.Label)
         }

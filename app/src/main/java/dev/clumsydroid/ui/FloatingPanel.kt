@@ -178,7 +178,7 @@ private fun PanelContent(
                     if (!paused) Spacer(Modifier.width(6.dp))
                     Text(
                         if (paused) "PAUSED · passthrough" else "IN ${packets.first} · OUT ${packets.second}",
-                        style = Hw.Label.copy(fontFamily = Hw.Mono),
+                        style = Hw.Counter,
                     )
                 }
             }

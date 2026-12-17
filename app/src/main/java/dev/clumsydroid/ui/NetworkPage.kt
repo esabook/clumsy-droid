@@ -32,7 +32,7 @@ import dev.clumsydroid.impair.Scenarios
 fun NetworkPage(
     cfg: ClumsyConfig,
     update: (ClumsyConfig) -> Unit,
-    onBack: () -> Unit,
+    onBack: (() -> Unit)?,
     embedded: Boolean = false,
     onExport: (() -> Unit)? = null,
     onImport: (() -> Unit)? = null,
@@ -46,7 +46,7 @@ fun NetworkPage(
     var armed by remember { mutableStateOf<String?>(null) }
     var nameError by remember { mutableStateOf<String?>(null) }
 
-    PageFrame("Network", onBack, embedded) {
+    PageFrame(if (onBack == null) "Profiles" else "Network", onBack, embedded) {
         scenario?.let { s ->
             PageSection("Running")
             ListRow("▶ ${s.name}", "${s.index + 1}/${s.total} · ${s.step} · ${countdown(s.stepEndsAt)}", true, null) {
@@ -56,12 +56,12 @@ fun NetworkPage(
 
         PageSection("Presets", "Fills in Lag, Drop and Bandwidth; the filter is kept.")
         for (p in NetProfiles.all) {
-            ListRow(p.name, p.summary, p.matches(cfg), { update(p.apply(cfg)); onBack() })
+            ListRow(p.name, p.summary, p.matches(cfg), { update(p.apply(cfg)); onBack?.invoke() })
         }
 
         PageSection("Saved", "Your own: every function's switches and values, without the filter.")
         for (p in saved) {
-            ListRow(p.name, "saved profile", p.matches(cfg), { update(p.applyTo(cfg)); onBack() }) {
+            ListRow(p.name, "saved profile", p.matches(cfg), { update(p.applyTo(cfg)); onBack?.invoke() }) {
                 ConfirmKey(HwIcon.CLOSE, "DELETE", armed == "del:${p.name}",
                     { on -> armed = if (on) "del:${p.name}" else null }, { Settings.deleteProfile(context, p.name) },
                     danger = true, height = 28.dp)
@@ -111,7 +111,7 @@ fun NetworkPage(
             ValueField(null, "", "", { t ->
                 scenarioError = if (t.isBlank()) null else Settings.saveScenario(context, t)
                 scenarioError == null
-            }, Modifier.weight(1f), text = true, placeholder = "new: name = 4g:10, offline:5, cut")
+            }, Modifier.weight(1f), text = true, placeholder = "new: name = 4g:10, offline:5")
         }
         scenarioError?.let { androidx.compose.material3.Text(it, color = Hw.Danger, fontSize = 10.sp,
             modifier = Modifier.padding(horizontal = 14.dp)) }

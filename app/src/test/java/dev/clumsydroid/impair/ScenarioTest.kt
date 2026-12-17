@@ -61,11 +61,11 @@ class ScenarioTest {
         waitUntil { ScenarioRunner.state.value?.index == 2 }
         assertEquals(1, cuts)
         assertEquals("3g", NetProfiles.match(Impairer.effective)?.key)
-        assertTrue(ControlArgs.status(true, null, Impairer.config).contains("\"of\":3"))
+        assertTrue(ControlArgs.status(true, emptyList(), Impairer.config).contains("\"of\":3"))
 
         waitUntil { ScenarioRunner.state.value == null }
         assertEquals(mine, Impairer.effective)
-        assertTrue(ControlArgs.status(true, null, Impairer.config).contains("\"scenario\":null"))
+        assertTrue(ControlArgs.status(true, emptyList(), Impairer.config).contains("\"scenario\":null"))
     }
 
     @Test
@@ -95,7 +95,7 @@ class ScenarioTest {
         val r = ControlArgs.apply(ClumsyConfig(), mapOf("profile" to "mine"))
         assertTrue(r.errors.toString(), r.errors.isEmpty())
         assertEquals(1, r.config.lagMs)
-        assertTrue(ControlArgs.status(true, null, r.config).contains("\"profile\":\"MINE\""))
+        assertTrue(ControlArgs.status(true, emptyList(), r.config).contains("\"profile\":\"MINE\""))
     }
 
     @Test

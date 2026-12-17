@@ -131,11 +131,12 @@ object ControlArgs {
     }
 
     /** Compact JSON status for agents. */
-    fun status(running: Boolean, target: String?, cfg: ClumsyConfig): String {
+    fun status(running: Boolean, targets: List<String>, cfg: ClumsyConfig): String {
         val o = org.json.JSONObject()
         o.put("running", running)
         o.put("paused", Impairer.paused)
-        o.put("target", target ?: "all")
+        o.put("target", targets.joinToString(",").ifEmpty { "all" })
+        o.put("targets", org.json.JSONArray(targets))
         o.put("profile", NetProfiles.match(cfg)?.key ?: SavedProfiles.match(cfg)?.name ?: "custom")
         o.put("scenario", ScenarioRunner.state.value?.let { s ->
             org.json.JSONObject().put("name", s.name).put("step", s.index + 1).put("of", s.total).put("now", s.step)

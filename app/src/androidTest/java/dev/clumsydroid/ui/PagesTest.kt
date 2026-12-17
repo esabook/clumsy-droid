@@ -1,5 +1,7 @@
 package dev.clumsydroid.ui
 
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
 import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -100,7 +102,7 @@ class PagesTest {
     @Test
     fun scenarioIsSavedFromTextAndDeletedWithTwoTaps() {
         show { NetworkPage(ClumsyConfig(), {}, {}) }
-        val field = "new: name = 4g:10, offline:5, cut"
+        val field = "new: name = 4g:10, offline:5"
 
         rule.onNodeWithText(field).performScrollTo().performClick()
         rule.onNode(hasSetTextAction()).performTextInput("Ui test = 6g:5")
@@ -170,5 +172,32 @@ class PagesTest {
         rule.onNodeWithText("Custom").assertIsDisplayed() // lag on alone matches no preset
         cfg = cfg.copy(ipv4Only = true)
         rule.onNodeWithText("IPv4 only", substring = true).assertIsDisplayed()
+    }
+
+    @Test
+    fun pickerTakesAtMostFiveAppsAndWarnsOnTheSixth() {
+        val apps = (1..7).map { AppEntry("App $it", "com.example.app$it", system = false) }
+        var done: List<String>? = null
+        TopToast.current.value?.let(TopToast::dismiss)
+        show { AppPickerScreen(apps, emptyList(), onDone = { done = it }) }
+        for (n in 1..5) rule.onNodeWithText("App $n").performScrollTo().performClick()
+        rule.onNodeWithText("5/5").assertIsDisplayed()
+        assertEquals(null, TopToast.current.value)
+        rule.onNodeWithText("App 6").performScrollTo().performClick()
+        assertEquals(ToastType.WARNING, TopToast.current.value?.type)
+        rule.onNodeWithText("App 1").performScrollTo().performClick() // unpick one, then the sixth fits
+        rule.onNodeWithText("App 6").performScrollTo().performClick()
+        rule.onNodeWithText("DONE").performClick()
+        assertEquals((2..6).map { "com.example.app$it" }, done)
+    }
+
+    @Test
+    fun navBarSwitchesTabs() {
+        var tab by mutableStateOf(Tab.HOME)
+        show { NavBar(tab, { tab = it }, running = false, recording = false) }
+        rule.onNodeWithContentDescription(Tab.PROFILES.label).performClick()
+        assertEquals(Tab.PROFILES, tab)
+        rule.onNodeWithContentDescription(Tab.TRAFFIC.label).assertIsNotSelected().performClick()
+        rule.onNodeWithContentDescription(Tab.TRAFFIC.label).assertIsSelected()
     }
 }

@@ -129,7 +129,13 @@ object Hw {
     val Label: TextStyle @Composable @ReadOnlyComposable
         get() = TextStyle(color = TextDim, fontSize = 10.sp, letterSpacing = 0.6.sp)
     val Value: TextStyle @Composable @ReadOnlyComposable
+        get() = TextStyle(color = Text, fontSize = 12.sp)
+    /** Number fields: monospace, so digits line up. */
+    val Number: TextStyle @Composable @ReadOnlyComposable
         get() = TextStyle(color = Text, fontSize = 12.sp, fontFamily = Mono)
+    /** Live counters in running text: same-width digits so they do not jiggle, without monospace letters. */
+    val Counter: TextStyle @Composable @ReadOnlyComposable
+        get() = Label.copy(fontFeatureSettings = "tnum")
 }
 
 /** A panel section, like a channel strip. */
@@ -193,14 +199,18 @@ fun HwKey(
             Led(true, flash = flash, color = p.keyOnLed)
             Spacer(Modifier.width(6.dp))
         }
-        Text(
+        // Shrinks rather than cuts the label when the key is narrow (small screen, large font).
+        androidx.compose.foundation.text.BasicText(
             label,
-            color = if (on) p.keyOnText else if (armed) p.text.copy(alpha = 0.8f) else p.textDim,
-            fontSize = fontSize,
-            fontWeight = if (bold) FontWeight.Bold else FontWeight.Medium,
-            letterSpacing = 0.5.sp,
+            style = androidx.compose.ui.text.TextStyle(
+                color = if (on) p.keyOnText else if (armed) p.text.copy(alpha = 0.8f) else p.textDim,
+                fontSize = fontSize,
+                fontWeight = if (bold) FontWeight.Bold else FontWeight.Medium,
+                letterSpacing = 0.5.sp,
+            ),
             maxLines = 1,
             softWrap = false,
+            autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 7.sp, maxFontSize = fontSize, stepSize = 0.5.sp),
             modifier = if (alignStart) Modifier.weight(1f) else Modifier,
         )
         if (led && on && alignStart) {
@@ -351,6 +361,7 @@ fun ValueField(
     placeholder: String = "",
 ) {
     val isText = text
+    val style = if (isText) Hw.Value else Hw.Number
     var editing by remember { mutableStateOf(false) }
     @Suppress("NAME_SHADOWING")
     var text by remember { mutableStateOf(TextFieldValue(value)) }
@@ -411,7 +422,7 @@ fun ValueField(
                         value = text,
                         onValueChange = { text = it },
                         singleLine = true,
-                        textStyle = Hw.Value,
+                        textStyle = style,
                         cursorBrush = SolidColor(Hw.Accent),
                         keyboardOptions = KeyboardOptions(
                             keyboardType = when {
@@ -430,16 +441,16 @@ fun ValueField(
                                 if (it.isFocused) hadFocus = true else if (hadFocus) commit()
                             },
                     )
-                    Text(unit, style = Hw.Value.copy(color = Hw.TextDim))
+                    Text(unit, style = style.copy(color = Hw.TextDim), maxLines = 1, softWrap = false)
                 }
             } else {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (value.isEmpty()) Text(placeholder, style = Hw.Value.copy(color = Hw.TextDim),
                         maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                    else Text(value, style = Hw.Value, modifier = Modifier.weight(1f, fill = false),
+                    else Text(value, style = style, modifier = Modifier.weight(1f, fill = false),
                         maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                     Spacer(Modifier.width(3.dp))
-                    Text(unit, style = Hw.Value.copy(color = Hw.TextDim))
+                    Text(unit, style = style.copy(color = Hw.TextDim), maxLines = 1, softWrap = false)
                 }
             }
         }
