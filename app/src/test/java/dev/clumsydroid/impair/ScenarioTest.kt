@@ -112,8 +112,10 @@ class ScenarioTest {
         val f = Capture.start(dir)
         Capture.record(ByteArray(40) { 0x45 })
         Capture.record(ByteArray(60) { 0x45 })
-        Thread.sleep(200)
-        Capture.stop()
+        val done = Capture.finished.value
+        Capture.stop() // returns at once; the writer closes the file
+        val until = System.currentTimeMillis() + 3000
+        while (Capture.finished.value == done && System.currentTimeMillis() < until) Thread.sleep(20)
         assertEquals(24L + 16 + 40 + 16 + 60, f.length())
         assertEquals(listOf(f), Capture.list(dir))
         dir.deleteRecursively()

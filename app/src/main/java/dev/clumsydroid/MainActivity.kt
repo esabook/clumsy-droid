@@ -1,6 +1,8 @@
 package dev.clumsydroid
 
 import android.app.Activity
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -162,7 +164,8 @@ private fun ClumsyScreen() {
     var tab by rememberSaveable { mutableStateOf(Tab.HOME) }
     var page by rememberSaveable { mutableStateOf(Page.MAIN) }  // a full-screen sub-page over the tabs
     val paused by Impairer.pausedFlow.collectAsState()
-    val recording by Capture.state.collectAsState()
+    // Only whether it records: the counters change often and are read where they are shown.
+    val recording by remember { Capture.state.map { it != null }.distinctUntilChanged() }.collectAsState(false)
     val (hits, packets) = rememberCounters(running)
 
     LaunchedEffect(Unit) {
@@ -236,7 +239,7 @@ private fun ClumsyScreen() {
                             onImport = { importer.launch(arrayOf("*/*")) })
                     }
                 }
-                NavBar(tab, { tab = it }, running = running, recording = recording != null)
+                NavBar(tab, { tab = it }, running = running, recording = recording)
             }
         }
         TopToastHost()

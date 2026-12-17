@@ -31,7 +31,8 @@ fun CapturesPage(onBack: (() -> Unit)?, embedded: Boolean = false) {
     var files by remember { mutableStateOf(Capture.list(context.filesDir)) }
     var open by remember { mutableStateOf<String?>(null) }
     var armed by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(rec?.file) { files = Capture.list(context.filesDir) }
+    val finished by Capture.finished.collectAsState()
+    LaunchedEffect(rec?.file, finished) { files = Capture.list(context.filesDir) }
 
     PageFrame(if (onBack == null) "Traffic" else "Captures", onBack, embedded, actions = {
         val r = rec
