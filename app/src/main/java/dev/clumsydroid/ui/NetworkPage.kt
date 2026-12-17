@@ -44,7 +44,6 @@ fun NetworkPage(
     val savedScenarios by SavedScenarios.list.collectAsState()
     var scenarioError by remember { mutableStateOf<String?>(null) }
     var armed by remember { mutableStateOf<String?>(null) }
-    var nameError by remember { mutableStateOf<String?>(null) }
 
     PageFrame(if (onBack == null) "Profiles" else "Network", onBack, embedded) {
         scenario?.let { s ->
@@ -59,7 +58,8 @@ fun NetworkPage(
             ListRow(p.name, p.summary, p.matches(cfg), { update(p.apply(cfg)); onBack?.invoke() })
         }
 
-        PageSection("Saved", "Your own: every function's switches and values, without the filter.")
+        PageSection("Saved", "Your own: every function's switches and values, without the filter. " +
+            "Save with SAVE on the NETWORK row while it shows Custom.")
         for (p in saved) {
             ListRow(p.name, "saved profile", p.matches(cfg), { update(p.applyTo(cfg)); onBack?.invoke() }) {
                 ConfirmKey(HwIcon.CLOSE, "DELETE", armed == "del:${p.name}",
@@ -67,23 +67,6 @@ fun NetworkPage(
                     danger = true, height = 28.dp)
             }
         }
-        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ValueField(null, "", "", { t ->
-                val n = t.trim()
-                nameError = when {
-                    n.isEmpty() -> null
-                    n.length > 40 -> "40 characters at most"
-                    NetProfiles.byKey(n) != null || n.contains(',') || n.contains(':') -> "pick another name"
-                    else -> null
-                }
-                if (n.isNotEmpty() && nameError == null) Settings.saveProfile(context, n, cfg)
-                nameError == null
-            }, Modifier.weight(1f), text = true, placeholder = "save current settings as…")
-        }
-        nameError?.let { androidx.compose.material3.Text(it, color = Hw.Danger, fontSize = 10.sp,
-            modifier = Modifier.padding(horizontal = 14.dp)) }
-
         PageSection("IP version")
         ListRow("IPv4 only", "like a network without IPv6: IPv6 is dropped, AAAA lookups answered empty",
             cfg.ipv4Only, { update(cfg.copy(ipv4Only = !cfg.ipv4Only)) })

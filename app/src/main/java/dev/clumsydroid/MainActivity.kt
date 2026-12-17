@@ -348,8 +348,13 @@ private fun TargetField(apps: List<AppEntry>?, targets: List<String>, onOpen: ()
                         Text(label(targets[0]), style = Hw.Value.copy(fontSize = 13.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(targets[0], style = Hw.Label, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    // Wraps instead of cutting names off.
-                    else -> Text(targets.joinToString(", ") { label(it) }, style = Hw.Value.copy(fontSize = 13.sp))
+                    // The names when they fit on one line, else just how many.
+                    else -> {
+                        var tooLong by remember(targets, apps) { mutableStateOf(false) }
+                        Text(if (tooLong) "${targets.size} apps" else targets.joinToString(", ") { label(it) },
+                            style = Hw.Value.copy(fontSize = 13.sp), maxLines = 1, softWrap = false,
+                            onTextLayout = { if (it.hasVisualOverflow) tooLong = true })
+                    }
                 }
             }
             Text("CHANGE", style = Hw.Label)

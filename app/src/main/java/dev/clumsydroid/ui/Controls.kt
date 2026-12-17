@@ -359,10 +359,12 @@ fun ValueField(
     enabled: Boolean = true,
     text: Boolean = false,
     placeholder: String = "",
+    /** Opens already editing, e.g. right after a key asked for the value. */
+    autoEdit: Boolean = false,
 ) {
     val isText = text
     val style = if (isText) Hw.Value else Hw.Number
-    var editing by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf(autoEdit) }
     @Suppress("NAME_SHADOWING")
     var text by remember { mutableStateOf(TextFieldValue(value)) }
     var invalid by remember { mutableStateOf(false) }
@@ -417,6 +419,9 @@ fun ValueField(
                     focus.requestFocus()
                 }
                 DisposableEffect(Unit) { onDispose { keyFocus(false) } }
+                if (text.text.isEmpty() && placeholder.isNotEmpty()) {
+                    Text(placeholder, style = style.copy(color = Hw.TextDim), maxLines = 1)
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     BasicTextField(
                         value = text,

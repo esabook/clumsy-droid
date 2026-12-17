@@ -167,8 +167,8 @@ failing at once.
 
 The **Profiles** tab (also opened by the key at the end of the NETWORK row) also has:
 
-- **Saved**: type a name under *save current settings as…* to keep every function's switches and
-  values (without the filter). Tap a saved profile to apply it; ✕ (tapped twice) deletes it.
+- **Saved**: while the NETWORK row shows *Custom*, its **SAVE** key asks for a name and keeps every
+  function's switches and values (without the filter). Tap a saved profile to apply it; ✕ (tapped twice) deletes it.
 - **Events**, one-shot while the VPN runs: *Offline for 10 s*, *2G for 60 s*, *Cut all connections*
   (every open connection gets a TCP reset and UDP sockets are reopened, as when the phone changes
   network).

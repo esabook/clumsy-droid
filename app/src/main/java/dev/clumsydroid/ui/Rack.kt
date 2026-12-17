@@ -1,5 +1,6 @@
 package dev.clumsydroid.ui
 
+import dev.clumsydroid.Settings
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.RowScope
@@ -125,25 +126,45 @@ fun FunctionRack(cfg: ClumsyConfig, hits: List<Long>, update: (ClumsyConfig) -> 
 
 /**
  * What the network currently is: a running scenario (with its countdown), a preset or saved
- * profile, or "Custom". Tapping it opens NetworkPage.
+ * profile, or "Custom". Tapping it opens NetworkPage. While Custom, SAVE keeps the settings as a
+ * profile: the name is typed in place.
  */
 @Composable
 private fun NetworkRow(cfg: ClumsyConfig, onOpen: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val scenario by ScenarioRunner.state.collectAsState()
     val saved by SavedProfiles.list.collectAsState()
     val preset = NetProfiles.match(cfg)
     val mine = if (preset == null) saved.firstOrNull { it.matches(cfg) } else null
+    val custom = scenario == null && preset == null && mine == null
+    var naming by remember { mutableStateOf(false) }
+    LaunchedEffect(custom) { if (!custom) naming = false }
     val shape = RoundedCornerShape(8.dp)
     BoxWithConstraints {
     val labelW = rackLabelWidth(maxWidth)
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Text("NETWORK", style = Hw.Label, modifier = Modifier.width(labelW), maxLines = 1)
-        Column(
+        if (naming) {
+            ValueField(null, "", "", { t ->
+                val n = t.trim()
+                val err = profileNameError(n)
+                when {
+                    n.isEmpty() -> { naming = false; true }
+                    err != null -> { TopToast.show(err, ToastType.WARNING); false }
+                    else -> {
+                        Settings.saveProfile(context, n, cfg)
+                        TopToast.show("Saved as \"$n\"", ToastType.SUCCESS)
+                        naming = false
+                        true
+                    }
+                }
+            }, Modifier.weight(1f), text = true, placeholder = "profile name", autoEdit = true)
+        } else Column(
             Modifier
                 .weight(1f)
                 .background(Hw.Field, shape)
                 .clickable(onClick = onOpen)
-                .padding(horizontal = 10.dp, vertical = 5.dp),
+                .padding(horizontal = 10.dp, vertical = 6.dp),
         ) {
             val s = scenario
             if (s != null) {
@@ -155,15 +176,23 @@ private fun NetworkRow(cfg: ClumsyConfig, onOpen: () -> Unit) {
                 val name = preset?.name ?: mine?.name ?: "Custom"
                 Text(name, color = if ((preset != null && preset.key != "off") || mine != null) Hw.Accent else Hw.Text,
                     fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                val detail = preset?.summary ?: if (mine != null) "saved profile" else "set by the functions below"
-                // Up to three lines: an RTT, loss and bandwidth summary must not lose its end.
-                Text(if (cfg.ipv4Only) "IPv4 only · $detail" else detail,
-                    style = Hw.Label, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                if (cfg.ipv4Only) Text("IPv4 only", style = Hw.Label, maxLines = 1)
             }
+        }
+        if (custom) {
+            HwKey(if (naming) "CANCEL" else "SAVE", false, { naming = !naming },
+                height = 28.dp, led = false, fontSize = 9.sp, hPad = 8.dp)
         }
         IconKey(HwIcon.LIST, "Network presets, events and scenarios", scenario != null, onOpen)
     }
     }
+}
+
+/** Why [name] cannot name a saved profile, or null when it can (blank is not checked). */
+fun profileNameError(name: String): String? = when {
+    name.length > 40 -> "40 characters at most"
+    NetProfiles.byKey(name) != null || name.contains(',') || name.contains(':') -> "Pick another name"
+    else -> null
 }
 
 /** "12s left", refreshed while shown. */

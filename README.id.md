@@ -166,8 +166,8 @@ timeout alih-alih langsung gagal.
 
 Tab **Profiles** (juga dibuka lewat tombol di ujung baris NETWORK) juga berisi:
 
-- **Saved**: ketik nama di *save current settings as…* untuk menyimpan saklar dan nilai semua
-  fungsi (tanpa filter). Ketuk profil untuk menerapkannya; ✕ (ketuk dua kali) menghapusnya.
+- **Saved**: saat baris NETWORK menampilkan *Custom*, tombol **SAVE** meminta nama lalu menyimpan
+  saklar dan nilai semua fungsi (tanpa filter). Ketuk profil untuk menerapkannya; ✕ (ketuk dua kali) menghapusnya.
 - **Events**, sekali jalan selama VPN aktif: *Offline for 10 s*, *2G for 60 s*, *Cut all
   connections* (semua koneksi terbuka di-reset TCP dan socket UDP dibuka ulang, seperti saat ponsel
   pindah jaringan).

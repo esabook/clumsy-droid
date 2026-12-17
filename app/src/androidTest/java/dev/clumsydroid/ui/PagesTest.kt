@@ -126,15 +126,17 @@ class PagesTest {
     }
 
     @Test
-    fun profileIsSavedFromText() {
-        val cfg = ClumsyConfig().copy(lagMs = 321)
-        show { NetworkPage(cfg, {}, {}) }
-        rule.onNodeWithText("save current settings as…").performScrollTo().performClick()
+    fun customSettingsAreSavedFromTheNetworkRow() {
+        val cfg = ClumsyConfig().let { it.with(Fn.LAG, it.sw(Fn.LAG).copy(enabled = true)) }.copy(lagMs = 321)
+        show { FunctionRack(cfg, List(Fn.entries.size) { 0L }, {}, {}) }
+        rule.onNodeWithText("Custom").assertIsDisplayed()
+        rule.onNodeWithText("SAVE").performClick()
         rule.onNode(hasSetTextAction()).performTextInput("Ui profile")
         rule.onNode(hasSetTextAction()).performImeAction()
         rule.waitForIdle()
         assertEquals(321, SavedProfiles.byName("ui profile")?.config?.lagMs)
-        rule.onNodeWithText("Ui profile").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("Ui profile").assertIsDisplayed() // the row now names it
+        rule.onNodeWithText("SAVE").assertDoesNotExist()      // only while Custom
     }
 
     @Test
