@@ -1,57 +1,58 @@
 # Filter traffic
 
-Filter membatasi gangguan Clumsy ke server, port, atau protokol tertentu dari aplikasi target.
-Paket yang tidak cocok lewat tanpa diganggu. Kolom kosong berarti semua traffic aplikasi target kena.
+**English** · [Bahasa Indonesia](filter.id.md)
 
-Target memilih *aplikasi*; Filter memilih *traffic di dalam aplikasi itu*. Keduanya bersama-sama
-menggantikan filter WinDivert di clumsy versi Windows.
+A filter limits Clumsy's disturbance to certain servers, ports or protocols of the target app.
+Packets that do not match pass untouched. An empty field means all of the target app's traffic is hit.
 
-Filter selalu dicocokkan dengan ujung **remote** (server): tujuan paket keluar, atau sumber paket
-masuk. Karena itu satu filter berlaku sama untuk arah IN maupun OUT.
+Target picks the *app*; Filter picks *traffic inside that app*. Together they replace the WinDivert
+filter of clumsy for Windows.
 
-## Kapan dipakai
+A filter is always matched against the **remote** end (the server): the destination of outgoing
+packets, or the source of incoming ones. So one filter applies the same way to IN and OUT.
 
-- **Game UDP**: hanya koneksi ke game server yang terganggu. Login, chat, dan download asset lewat
-  HTTPS tetap normal.
-- **Satu backend**: hanya `api.example.com` yang lag atau drop. CDN, analytics, dan crash reporter
-  tidak ikut kena.
-- **Uji failover**: satu host di-drop 100%, sementara host cadangannya normal.
-- **Per protokol**: misalnya hanya DNS (port 53) yang dibuat lambat.
+## When to use it
 
-## Sintaks
+- **Game UDP**: only the connection to the game server is disturbed. Login, chat and asset
+  downloads over HTTPS stay normal.
+- **One backend**: only `api.example.com` gets lag or drops. CDN, analytics and crash reporting
+  are left alone.
+- **Failover testing**: drop one host 100% while its backup stays normal.
+- **Per protocol**: for example, slow down only DNS (port 53).
 
-Tidak peka huruf besar-kecil. Dua syarat yang ditulis berdampingan berarti `and`. Prioritasnya
-`not`, lalu `and`, lalu `or`. Pakai tanda kurung untuk urutan lain.
+## Syntax
 
-| Sintaks | Arti |
+Case-insensitive. Two terms side by side mean `and`. Precedence is `not`, then `and`, then `or`.
+Use parentheses for anything else.
+
+| Syntax | Meaning |
 |---|---|
-| `tcp`, `udp`, `icmp` | Protokol. `tcp 443` dan `udp 7000-7100` sekaligus menyebut port |
-| `port 443`, `port 7000-7100`, atau angka saja | Port remote, tunggal atau rentang |
-| `ip 203.0.113.7`, `ip 10.0.0.0/8`, atau alamat saja | Alamat IPv4 atau CIDR remote |
-| `host example.com` | Host itu dan semua subdomain-nya. `*.example.com` juga boleh |
-| `not`, `and`, `or`, `( )` | Logika. Bisa juga ditulis `!`, `&&`, `\|\|` |
+| `tcp`, `udp`, `icmp` | Protocol. `tcp 443` and `udp 7000-7100` add a port as well |
+| `port 443`, `port 7000-7100`, or just a number | Remote port, single or range |
+| `ip 203.0.113.7`, `ip 10.0.0.0/8`, or just an address | Remote IPv4 address or CIDR |
+| `host example.com` | That host and all its subdomains. `*.example.com` also works |
+| `not`, `and`, `or`, `( )` | Logic. Also written `!`, `&&`, `\|\|` |
 
-| Contoh | Yang terganggu |
+| Example | What is disturbed |
 |---|---|
-| `udp port 7777` | Traffic UDP ke port 7777 |
-| `host api.example.com` | Koneksi ke api.example.com dan subdomain-nya |
-| `tcp 443 and not host cdn.example.com` | HTTPS, kecuali yang ke CDN |
-| `ip 1.1.1.0/24 or ip 8.8.8.8` | Dua blok alamat sekaligus |
-| `not icmp` | Semua, kecuali ping |
+| `udp port 7777` | UDP traffic to port 7777 |
+| `host api.example.com` | Connections to api.example.com and its subdomains |
+| `tcp 443 and not host cdn.example.com` | HTTPS, except to the CDN |
+| `ip 1.1.1.0/24 or ip 8.8.8.8` | Two address blocks at once |
+| `not icmp` | Everything except ping |
 
-Filter yang tidak valid tidak diterapkan. Alasannya ditampilkan (misalnya `port needs a number`),
-dan filter sebelumnya tetap berlaku. Filter disimpan dalam bentuk ternormalisasi: huruf kecil, satu
-spasi antar kata.
+An invalid filter is not applied. The reason is shown (for example `port needs a number`) and the
+previous filter stays in effect. Filters are stored normalized: lower case, one space between words.
 
-## Preset
+## Presets
 
-Tombol di kanan kolom Filter membuka daftar preset di bawah kolom. Ketuk satu baris untuk
-langsung menerapkannya; preset yang sedang aktif ditandai LED. Daftar ini mengikuti gaya preset
-clumsy, tetapi disesuaikan untuk satu aplikasi di Android.
+The key to the right of the Filter field opens a list of presets below the field. Tap a row to
+apply it at once; the active preset is marked with an LED. The list follows clumsy's presets,
+adapted to a single app on Android.
 
 | Preset | Filter |
 |---|---|
-| All traffic | (kosong) |
+| All traffic | (empty) |
 | TCP only | `tcp` |
 | UDP only | `udp` |
 | Web (HTTP, HTTPS) | `tcp 80 or tcp 443` |
@@ -63,73 +64,71 @@ clumsy, tetapi disesuaikan untuk satu aplikasi di Android.
 | Local network | `ip 10.0.0.0/8 or ip 172.16.0.0/12 or ip 192.168.0.0/16` |
 | Internet only | `not (ip 10.0.0.0/8 or ip 172.16.0.0/12 or ip 192.168.0.0/16)` |
 
-Di bawahnya ada **Seen hosts**: sampai 12 nama host yang baru saja dihubungi aplikasi target
-(nama yang ditanyakan ke DNS dan SNI HTTPS), terbaru di atas. Memilih salah satunya memasang
-`host <nama>`. Daftar ini kosong sampai aplikasi target dipakai selama VPN aktif, dan dikosongkan
-setiap kali VPN di-start.
+Below them is **Seen hosts**: up to 12 host names the target app has just contacted (names asked of
+DNS, and HTTPS SNI), most recent first. Picking one sets `host <name>`. The list stays empty until
+the target app is used while the VPN is on, and is cleared every time the VPN starts.
 
-## Cara nama host dikenali
+## How host names are recognised
 
-Nama host dipelajari dari traffic yang lewat tunnel. Karena itu `host` tetap berlaku walaupun IP
-server di belakang CDN berganti-ganti.
+Host names are learned from the traffic going through the tunnel, so `host` keeps working even when
+a server's IP behind a CDN keeps changing.
 
-- **Jawaban DNS**: nama yang ditanyakan, setiap CNAME di rantainya, dan alamat dari A record dicatat
-  bersama.
-- **SNI di TLS ClientHello**: nama server di paket pertama koneksi HTTPS. Jalur ini tetap bekerja
-  untuk aplikasi yang memakai DNS-over-HTTPS sendiri.
+- **DNS answers**: the name asked for, every CNAME in the chain, and the addresses in the A records
+  are recorded together.
+- **SNI in the TLS ClientHello**: the server name in the first packet of an HTTPS connection. This
+  also works for apps that do their own DNS-over-HTTPS.
 
-Batasan:
+Limitations:
 
-- Koneksi yang sudah terbuka sebelum VPN aktif tidak punya nama host. Begitu juga IP yang
-  di-hardcode tanpa TLS. Pakai `ip` untuk kasus seperti ini.
-- Bila *Private DNS* Android (DNS-over-TLS) aktif, nama hanya bisa dikenali dari SNI.
-- Bila nama host hanya diketahui dari SNI, paket TCP sebelum ClientHello (SYN dan handshake) belum
-  ikut terfilter.
-- Catatan nama host dikosongkan setiap kali VPN di-start. Batasnya 4096 alamat.
+- Connections opened before the VPN started have no host name. Neither do hard-coded IPs without
+  TLS. Use `ip` for those.
+- With Android's *Private DNS* (DNS-over-TLS) on, names can only be learned from SNI.
+- When a host name is known only from SNI, the TCP packets before the ClientHello (SYN and
+  handshake) are not yet filtered.
+- The host name table is cleared every time the VPN starts. It holds up to 4096 addresses.
 
-## Pemakaian
+## Usage
 
-**Layar utama**: kolom **FILTER** ada di bawah Target. Ketuk untuk mengetik, lalu tekan Done untuk
-menerapkan. Kosongkan kolom untuk kembali ke semua traffic.
+**Main screen**: the **FILTER** field sits below Target. Tap to type, then press Done to apply.
+Clear the field to go back to all traffic.
 
-**Panel melayang**: kolom yang sama ada di bawah header panel, jadi filter bisa diganti tanpa
-meninggalkan aplikasi yang diuji.
+**Floating panel**: the same field is below the panel header, so the filter can be changed without
+leaving the app under test.
 
-**Notifikasi**: bila filter aktif, filter ikut ditampilkan di notifikasi yang diperluas.
+**Notification**: when a filter is set, it is shown in the expanded notification.
 
 **adb**:
 
 ```sh
 # set
 adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a set --es filter "'udp port 7777'"
-# hapus
+# clear
 adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a set --es filter all
 ```
 
-Nilai yang mengandung spasi harus dikutip dua lapis, karena `adb shell` memecahnya lagi di sisi
-perangkat. Tanpa kutip dalam, `am` hanya menerima kata pertama. Filter yang tidak valid dibalas
-dengan `"ok":false` dan `"error":"filter: ..."`. Filter aktif ikut tampil di `config.filter` pada
-balasan `status`.
+Values containing spaces need two layers of quotes, because `adb shell` splits them again on the
+device. Without the inner quotes, `am` receives only the first word. An invalid filter is answered
+with `"ok":false` and `"error":"filter: ..."`. The active filter is shown in `config.filter` in the
+`status` reply.
 
-## Hasil uji
+## Test results
 
-Diuji di emulator Android 11 (API 30) dengan target semua aplikasi, lag 300 ms, dan `ping` dari
-`adb shell`. Paket yang cocok menempuh sekitar 610–630 ms pulang-pergi; yang tidak cocok tetap
-normal.
+Tested on an Android 11 (API 30) emulator, targeting all apps, with 300 ms lag and `ping` from
+`adb shell`. Matching packets took about 610–630 ms round trip; non-matching ones stayed normal.
 
-| Filter | Cocok (RTT) | Tidak cocok (RTT) |
+| Filter | Match (RTT) | No match (RTT) |
 |---|---|---|
 | `ip 8.8.8.8` | 8.8.8.8: 628 ms | 1.1.1.1: 13 ms |
 | `host dns.google` | dns.google: 629 ms | 1.1.1.1: 13 ms, one.one.one.one: 17 ms |
 | `ip 1.1.1.0/24 or ip 8.8.8.8` | 1.1.1.1: 613 ms | 8.8.4.4: 31 ms |
 | `not icmp` | — | 8.8.8.8: 29 ms |
 
-Pembacaan DNS, SNI, parser, dan pipeline juga dicakup unit test (`FilterTest`). Pembacaan SNI dari
-koneksi HTTPS sungguhan belum diuji end-to-end.
+DNS and SNI parsing, the parser and the pipeline are also covered by unit tests (`FilterTest`). SNI
+parsing on a real HTTPS connection has not been tested end-to-end.
 
-## Kode
+## Code
 
-- `app/src/main/java/dev/clumsydroid/impair/Filter.kt`: parser, matcher, dan pencatat nama host
+- `app/src/main/java/dev/clumsydroid/impair/Filter.kt`: parser, matcher and the host name table
   (`Hosts`).
-- `Pipeline.submit`: mencatat nama host dari setiap paket, lalu meneruskan paket yang tidak cocok
-  langsung ke sink, tetap lewat worker yang sama supaya urutannya terjaga.
+- `Pipeline.submit`: records host names from every packet, then passes non-matching packets straight
+  to the sink, still through the same worker so their order is kept.

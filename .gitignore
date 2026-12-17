@@ -6,3 +6,8 @@ local.properties
 *.iml
 captures/
 .cxx/
+
+# Release signing: never commit
+*.jks
+*.keystore
+keystore.properties

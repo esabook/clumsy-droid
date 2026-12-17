@@ -1,189 +1,194 @@
-# Clumsy untuk Android
+# Clumsy for Android
 
-**Clumsy membuat jaringan sebuah aplikasi Android jadi jauh lebih buruk, secara terkendali dan interaktif.**
+**Clumsy makes an Android app's network condition significantly worse, in a managed and interactive way.**
 
-[Pengenalan](#pengenalan) · [Beraksi](#beraksi) · [Detail](#detail) · [Build](#build--install) ·
-[Istilah](#istilah) · [Manual](#pemakaian-layar) · [Filter](docs/filter.md) · [FAQ](#faq) ·
-[AI agent](#pakai-dengan-ai-agent) · [Kontrol adb](#kontrol-via-adb-untuk-ai-agent)
+**English** · [Bahasa Indonesia](README.id.md)
 
-Versi Android dari [clumsy](https://jagt.github.io/clumsy/) untuk Windows.
+[Introduction](#introduction) · [In action](#in-action) · [Details](#details) · [Install](#install--build) ·
+[Terms](#terms) · [Manual](#using-the-app) · [Filter](docs/filter.md) · [FAQ](#faq) ·
+[AI agents](#use-with-ai-agents) · [adb control](#adb-control)
 
-## Pengenalan
+An Android take on [clumsy](https://jagt.github.io/clumsy/) for Windows.
 
-Dengan `VpnService` Android (pengganti WinDivert di clumsy), Clumsy menangkap paket jaringan
-aplikasi target secara langsung, menahannya, lalu memberinya lag, drop, tamper, dan gangguan lain
-sesuai keinginan sebelum diteruskan. Cocok untuk melacak bug yang muncul karena jaringan buruk, atau
-untuk menguji aplikasi di koneksi yang jelek.
+## Introduction
 
-- Tidak perlu root.
-- Tidak perlu setting proxy atau mengubah kode aplikasi yang diuji.
-- Pilih satu aplikasi, atau semua aplikasi sekaligus.
-- Tidak terbatas HTTP: TCP, UDP (termasuk game dan QUIC), dan ping ICMP.
-- Aplikasi yang diuji tetap berjalan saat Clumsy di-start, di-pause, atau di-stop kapan saja.
-- Kendali interaktif atas seberapa buruk jaringannya, dengan LED yang berkedip setiap kali ada
-  paket yang terkena, langsung dari panel melayang di atas aplikasi yang diuji.
-- Bisa dikendalikan lewat `adb` untuk skrip dan AI agent.
+Using Android's `VpnService` (in place of clumsy's WinDivert), Clumsy captures the live network
+packets of a target app, holds them, and lags, drops, tampers with or otherwise disturbs them as you
+choose before sending them on. Use it to track down bugs that only show up on a bad network, or to
+test an app on a poor connection.
 
-## Beraksi
+- No root needed.
+- No proxy setup and no changes to the app under test.
+- Pick one app, or all apps at once.
+- Not limited to HTTP: TCP, UDP (including games and QUIC) and ICMP ping.
+- The app under test keeps running while Clumsy is started, paused or stopped at any time.
+- Interactive control over how bad the network gets, with LEDs that flash whenever packets are hit,
+  right from a panel floating over the app under test.
+- Scriptable over `adb`, for test scripts and AI agents.
 
-| Layar utama (gelap) | Layar utama (terang) | Panel melayang di atas aplikasi |
+## In action
+
+| Main screen (dark) | Main screen (light) | Floating panel over an app |
 |---|---|---|
-| ![Layar utama, tema gelap](docs/images/main-dark.png) | ![Layar utama, tema terang](docs/images/main-light.png) | ![Panel kontrol melayang di atas Chrome](docs/images/panel.png) |
+| ![Main screen, dark theme](docs/images/main-dark.png) | ![Main screen, light theme](docs/images/main-light.png) | ![Floating control panel over Chrome](docs/images/panel.png) |
 
-Pada contoh ini Chrome mendapat lag 250 ms dua arah dan 2,5% paket masuk dibuang, hanya untuk
-traffic HTTPS (`tcp 443`).
+Here Chrome gets 250 ms of lag in both directions and 2.5% of incoming packets dropped, for HTTPS
+traffic only (`tcp 443`).
 
-## Detail
+## Details
 
-Pertama, pilih paket mana yang ditangkap: **Target** memilih aplikasinya, dan **Filter** (opsional)
-menyempitkannya ke protokol, port, alamat IP, atau nama host tertentu, atau gabungan logisnya
-(`and`, `or`, `not`). Paket di luar target dan filter tidak disentuh.
+First choose which packets are captured: **Target** picks the app, and an optional **Filter**
+narrows it to a protocol, port, IP address or host name, or a logical combination of them (`and`,
+`or`, `not`). Packets outside the target and filter are left alone.
 
-Setelah itu, nyalakan satu atau beberapa fungsi untuk memperburuk jaringannya, masing-masing bisa
-untuk arah masuk (IN), keluar (OUT), atau keduanya:
+Then enable one or more functions to make the network worse, each for incoming (IN), outgoing (OUT)
+or both directions:
 
-1. **Lag**: menahan paket sebentar untuk meniru latensi jaringan.
-2. **Drop**: membuang paket secara acak.
-3. **Throttle**: menahan traffic selama jangka waktu tertentu, lalu mengirim semuanya sekaligus.
-4. **Duplicate**: mengirim salinan paket tepat setelah aslinya.
-5. **Out of order**: mengacak urutan paket.
-6. **Tamper**: mengubah beberapa bit isi paket.
-7. **Set TCP RST**: memutus koneksi TCP secara acak.
-8. **Bandwidth**: membatasi kecepatan dalam KB/s.
+1. **Lag**: hold packets for a while to emulate network latency.
+2. **Drop**: randomly discard packets.
+3. **Throttle**: block traffic for a time frame, then send it all in one burst.
+4. **Duplicate**: send cloned copies right after the original packet.
+5. **Out of order**: shuffle the order of packets.
+6. **Tamper**: flip bits in the packet payload.
+7. **Set TCP RST**: randomly cut TCP connections.
+8. **Bandwidth**: cap the speed in KB/s.
 
-Meski internet cepat sudah umum, jaringan yang tidak andal tetap nyata, apalagi di ponsel yang
-berpindah dari Wi-Fi ke seluler atau masuk lift. Aplikasi seharusnya tidak rusak karena satu paket
-UDP terduplikasi atau satu request yang lambat, tapi menanganinya butuh kode tambahan yang jarang
-sempat diuji. Clumsy memberi cara cepat, meski tidak sempurna, untuk mengujinya.
+Fast internet is everywhere, yet unreliable networks are still a fact of life, especially on a
+phone that moves from Wi-Fi to cellular or into a lift. An app should not break because of one
+duplicated UDP packet or one slow request, but handling that takes extra code that rarely gets
+tested. Clumsy gives a quick, if imperfect, way to test it.
 
-Fungsi-fungsinya ditulis ulang dari [source clumsy](https://github.com/jagt/clumsy) dengan perilaku
-dan urutan yang sama. Baca [manual](#pemakaian-layar) di bawah, termasuk
-[perbedaan dari clumsy](#perbedaan-dari-clumsy) dan [batasannya](#batasan), sebelum memakainya.
+The functions are rewritten from [clumsy's source](https://github.com/jagt/clumsy) with the same
+behaviour and order. Read the [manual](#using-the-app) below, including the
+[differences from clumsy](#differences-from-clumsy) and the [limitations](#limitations), before
+relying on it.
 
 ---
 
-## Build & install
+## Install & build
 
-APK siap pasang (Android 8.0+) ada di [Releases](https://github.com/esabook/clumsy-droid/releases/latest):
+A ready-to-install APK (Android 8.0+) is on [Releases](https://github.com/esabook/clumsy-droid/releases/latest):
 
 ```sh
 curl -fsSL -o clumsy.apk https://github.com/esabook/clumsy-droid/releases/latest/download/clumsy.apk
 adb install -r clumsy.apk
 ```
 
-Atau build sendiri:
+Or build it yourself:
 
 ```sh
 ./gradlew assembleDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk
-./gradlew testDebugUnitTest   # unit test pipeline + parser kontrol
+./gradlew testDebugUnitTest   # unit tests: pipeline, filter, control parser
 ```
 
-Butuh Android SDK 37 (compileSdk), JDK 17+. minSdk 26.
-Aplikasi memakai izin `QUERY_ALL_PACKAGES` agar layar Target bisa menampilkan semua aplikasi yang punya
-akses internet, termasuk aplikasi sistem. Izin ini membuat aplikasi tidak cocok untuk Play Store,
-tapi tidak masalah untuk tool pengujian internal.
+Needs Android SDK 37 (compileSdk) and JDK 17+; minSdk is 26.
 
-## Istilah
+Release builds (`./gradlew assembleRelease`) are signed with the key named in `keystore.properties`
+at the repo root (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`). That file and the
+keystore are git-ignored. Without them the release APK is left unsigned.
 
-- **Aplikasi target**: aplikasi yang traffic-nya dilewatkan ke Clumsy (dipilih di *Target*).
-  Aplikasi lain tidak lewat VPN sama sekali, jadi tidak terpengaruh.
-- **OUT (outbound)**: paket dari aplikasi target ke server.
-- **IN (inbound)**: paket dari server ke aplikasi target.
-- **Filter**: memilih sebagian paket aplikasi target (protokol, port, IP, nama host). Hanya paket
-  yang cocok yang diganggu; sisanya diteruskan apa adanya.
-- **Capture**: Clumsy menerima paket aplikasi target lewat antarmuka VPN (TUN) sebelum sampai
-  ke jaringan atau ke aplikasi.
-- **Reinject**: setelah diproses (ditahan, diduplikasi, diubah), paket diteruskan lagi ke server
-  atau ke aplikasi, seolah tidak pernah lewat Clumsy.
-- **Chance**: peluang sebuah paket terkena fungsi tersebut, dalam persen.
-- **Pause**: semua fungsi dilewati sementara tanpa mematikan VPN, sehingga koneksi yang terbuka
-  tidak putus.
+The app uses the `QUERY_ALL_PACKAGES` permission so the Target screen can list every app with
+internet access, system apps included. That rules out the Play Store, but is fine for an internal
+testing tool.
 
-## Pemakaian (layar)
+## Terms
 
-1. **Target**: ketuk untuk membuka daftar aplikasi layar penuh (cari berdasarkan nama atau package;
-   aplikasi sistem diberi tag SYSTEM), atau pilih *All apps*. Bersama Filter, ini pengganti filter WinDivert di clumsy.
-2. **Filter** (opsional): batasi gangguan ke server, port, atau protokol tertentu dari aplikasi target.
-   Kosong berarti semua traffic aplikasi. Lihat [Filter](#filter).
-3. **Start**: pertama kali muncul dialog izin VPN. Tombol **?** di sebelahnya membuka README ini.
-4. Ketuk nama fungsi untuk menyalakannya (LED hijau), pilih arah **IN**/**OUT**, lalu ketuk nilai untuk
-   mengubahnya. Perubahan langsung berlaku tanpa restart. LED fungsi berkedip setiap kali ada paket yang terkena.
+- **Target app**: the app whose traffic goes through Clumsy (chosen under *Target*). Other apps do
+  not go through the VPN at all and are unaffected.
+- **OUT (outbound)**: packets from the target app to the server.
+- **IN (inbound)**: packets from the server to the target app.
+- **Filter**: picks part of the target app's packets (protocol, port, IP, host name). Only matching
+  packets are disturbed; the rest pass through as they are.
+- **Capture**: Clumsy receives the target app's packets through the VPN interface (TUN) before they
+  reach the network or the app.
+- **Reinject**: after processing (held, duplicated, altered), packets are passed on to the server
+  or the app as if they had never gone through Clumsy.
+- **Chance**: the probability, in percent, that a packet is hit by that function.
+- **Pause**: all functions are bypassed without stopping the VPN, so open connections stay up.
 
-| Fungsi | Parameter | Default (sama dengan clumsy) |
+## Using the app
+
+1. **Target**: tap to open a full-screen app list (search by name or package; system apps are
+   tagged SYSTEM), or choose *All apps*. Together with Filter, this replaces clumsy's WinDivert filter.
+2. **Filter** (optional): limit the disturbance to certain servers, ports or protocols of the
+   target app. Empty means all of the app's traffic. See [Filter](#filter).
+3. **Start**: the first time, Android asks for VPN permission. The **?** key next to it opens this README.
+4. Tap a function's name to enable it (green LED), choose **IN**/**OUT**, and tap a value to edit it.
+   Changes apply immediately, without a restart. A function's LED flashes whenever packets are hit.
+
+| Function | Parameters | Default (same as clumsy) |
 |---|---|---|
 | Lag | Delay 0–15000 ms | 50 ms |
 | Drop | Chance % | 10 |
-| Throttle | Timeframe 0–1000 ms, Chance %, Drop throttled | 30 ms, 10 |
+| Throttle | Time frame 0–1000 ms, Chance %, Drop throttled | 30 ms, 10 |
 | Duplicate | Count 2–50, Chance % | 2, 10 |
 | Out of order | Chance % | 10 |
-| Tamper | Chance %, Redo checksum | 10, ya |
+| Tamper | Chance %, Redo checksum | 10, yes |
 | Set TCP RST | Chance % | 0 |
 | Bandwidth | Limit KB/s | 10 |
 
-**Indikator**
+**Indicators**
 
-- Header: LED hijau berarti VPN aktif dan fungsi sedang bekerja. Angka `IN`/`OUT` adalah jumlah
-  paket masuk dan keluar aplikasi target sejak Start. Saat di-pause, tertulis `PAUSED`.
-- Tombol fungsi: menyala hijau dengan LED saat fungsinya aktif. LED berkedip setiap kali ada paket
-  yang benar-benar terkena. Tidak berkedip berarti tidak ada traffic yang cocok dengan target,
-  filter, atau arah yang dipilih.
-- Kolom Filter: garis merah dan pesan di bawahnya berarti ekspresinya salah. Filter lama tetap
-  dipakai sampai ekspresinya benar.
+- Header: a green LED means the VPN is on and the functions are working. `IN`/`OUT` count the
+  target app's incoming and outgoing packets since Start. `PAUSED` shows while paused.
+- Function keys: lit green with an LED while the function is on. The LED flashes whenever a packet
+  is actually hit. No flashing means no traffic matches the target, filter or chosen direction.
+- Filter field: a red border and a message below it mean the expression is invalid. The previous
+  filter stays in use until the expression is fixed.
 
 **Tips**
 
-- Jangan pasang Chance 100% (misalnya Drop) kecuali memang ingin koneksi mati total. Gangguan kecil
-  seperti drop 2–5% atau lag 100–300 ms biasanya sudah cukup untuk memunculkan bug.
-- Uji cepat: pilih Chrome sebagai target, filter `tcp 443`, nyalakan Lag 500 ms, lalu buka
-  sebuah situs. Halaman akan terasa lambat dan LED Lag berkedip.
-- Untuk game atau aplikasi realtime, mulai dari preset *Game UDP* supaya DNS dan HTTPS-nya tidak
-  ikut terganggu.
+- Avoid a Chance of 100% (Drop, for example) unless you want the connection dead. Small
+  disturbances such as 2–5% drop or 100–300 ms lag are usually enough to surface bugs.
+- Quick test: target Chrome, filter `tcp 443`, enable Lag 500 ms, then open a website. Pages load
+  slowly and the Lag LED flashes.
+- For games and real-time apps, start from the *Game UDP* preset so DNS and HTTPS are left alone.
 
 ## Filter
 
-Batasi gangguan ke server, port, atau protokol tertentu dari aplikasi target, mirip filter WinDivert
-di clumsy. Contoh: `udp port 7777`, `host api.example.com`, `tcp 443 and not host cdn.example.com`.
-Paket yang tidak cocok lewat tanpa diganggu. Tombol di kanan kolom membuka preset dan daftar
-host yang baru dihubungi aplikasi target. Sintaks lengkap, cara nama host dikenali, dan
-batasannya ada di [docs/filter.md](docs/filter.md).
+Limit the disturbance to certain servers, ports or protocols of the target app, much like clumsy's
+WinDivert filter. Examples: `udp port 7777`, `host api.example.com`,
+`tcp 443 and not host cdn.example.com`. Packets that do not match pass untouched. The key to the
+right of the field opens presets and a list of hosts the target app has just contacted. Full
+syntax, how host names are recognised, and the limitations are in [docs/filter.md](docs/filter.md).
 
-## Notifikasi & panel melayang
+## Notification & floating panel
 
-Selama VPN aktif, ada notifikasi tetap (foreground service) berisi target dan fungsi yang menyala:
+While the VPN is on, a persistent notification (foreground service) shows the target and the
+enabled functions:
 
-- **Pause / Resume**: semua fungsi dilewati sementara (traffic lewat apa adanya). Tunnel dan
-  koneksi yang sedang terbuka tidak putus, jadi bisa membandingkan kondisi normal dan terganggu
-  tanpa restart.
-- **Stop**: matikan VPN, notifikasi, dan panel.
-- **Ketuk notifikasi**: membuka panel kontrol yang melayang di atas aplikasi yang diuji, mirip panel
-  volume. Aplikasi di bawahnya tetap berjalan (tidak `onPause`, dan tidak kehilangan fokus kecuali
-  saat Anda mengetik nilai). Ketuk di luar panel, tombol ✕ (dua kali), atau Back untuk menutupnya.
-  Panel butuh izin *Display over other apps*. Jika belum ada, ketukan pertama membuka halaman izin.
-  Di emulator atau perangkat uji bisa langsung lewat adb:
+- **Pause / Resume**: all functions are bypassed for now (traffic passes as it is). The tunnel and
+  open connections stay up, so you can compare normal and degraded conditions without a restart.
+- **Stop**: turns off the VPN, the notification and the panel.
+- **Tap the notification**: opens a control panel floating over the app under test, much like the
+  volume panel. The app underneath keeps running (no `onPause`, and it keeps focus except while you
+  type a value). Tap outside the panel, the ✕ key (twice) or Back to close it. The panel needs the
+  *Display over other apps* permission; without it, the first tap opens that permission page. On an
+  emulator or test device you can grant it over adb:
   `adb shell appops set dev.clumsydroid SYSTEM_ALERT_WINDOW allow`
-- **Quick Settings tile "Clumsy"**: tambahkan lewat edit Quick Settings (ikon pensil). Saat
-  VPN aktif, tile berstatus *Impairing* atau *Paused*, dan ketukannya membuka panel. Saat VPN mati,
-  statusnya *Off* dan ketukannya membuka Clumsy. Shade harus ditutup supaya panel terlihat, dan
-  Android hanya mengizinkan itu lewat activity. Akibatnya aplikasi yang diuji mengalami
-  `onPause`/`onResume` sekejap saat panel dibuka dari tile; tidak demikian bila panel dibuka dari
-  notifikasi. Tambah tile lewat adb: `adb shell cmd statusbar add-tile dev.clumsydroid/.PanelTileService`
-- Android 13+: izin notifikasi diminta saat Start. Tanpa izin itu VPN tetap jalan, hanya
-  notifikasinya tidak tampil.
+- **Quick Settings tile "Clumsy"**: add it by editing Quick Settings (the pencil icon). While the VPN
+  is on, the tile shows *Impairing* or *Paused* and tapping it opens the panel. While the VPN is off,
+  it shows *Off* and tapping it opens Clumsy. The shade has to close for the panel to be seen, and
+  Android only allows that through an activity, so the app under test gets a brief
+  `onPause`/`onResume` when the panel is opened from the tile (not when opened from the
+  notification). Add the tile over adb: `adb shell cmd statusbar add-tile dev.clumsydroid/.PanelTileService`
+- Android 13+: notification permission is requested on Start. Without it the VPN still runs; only
+  the notification is hidden.
 
-Karena berjalan sebagai foreground service (dan VPN di-bind oleh sistem), proses tidak ikut dimatikan
-saat aplikasi yang diuji dipakai layar penuh atau Clumsy di-swipe dari Recents. Pengecualian:
-beberapa ROM (Xiaomi, Oppo, Vivo, dll.) punya battery saver agresif. Set battery Clumsy ke
-*No restrictions* di sana. Jika prosesnya tetap mati, VPN ikut lepas dan traffic kembali normal
-(bukan terblokir), dan notifikasinya hilang sebagai tanda.
+Because it runs as a foreground service (and the system binds the VPN), the process is not killed
+when the app under test runs full screen or when Clumsy is swiped away from Recents. The exception
+is ROMs with aggressive battery savers (Xiaomi, Oppo, Vivo, and others): set Clumsy's battery usage
+to *No restrictions* there. If the process is still killed, the VPN goes with it, traffic returns
+to normal (it is not blocked), and the notification disappears as a sign.
 
-## Pakai dengan AI agent
+## Use with AI agents
 
-Semua yang perlu diketahui agent (install, perintah adb, format balasan, resep, jebakan) ada di
-[`skills/clumsy/SKILL.md`](skills/clumsy/SKILL.md). Tinggal copy salah satu cara di bawah.
+Everything an agent needs (install, adb commands, reply format, recipes, gotchas) is in
+[`skills/clumsy/SKILL.md`](skills/clumsy/SKILL.md). Copy one of these:
 
-**Cara 1: copy prompt** (Claude Code, Codex, Cursor, Gemini CLI, atau agent lain yang bisa
-menjalankan `adb`). Ganti nama package dan skenarionya:
+**Option 1: copy a prompt** (Claude Code, Codex, Cursor, Gemini CLI, or any agent that can run
+`adb`). Change the package name and the scenario:
 
 ```text
 Read https://raw.githubusercontent.com/esabook/clumsy-droid/main/skills/clumsy/SKILL.md
@@ -194,132 +199,132 @@ report what breaks (timeouts, missing retries, stuck loaders, crashes),
 then stop Clumsy.
 ```
 
-**Cara 2: pasang sebagai skill Claude Code**, sekali per komputer. Setelah itu cukup minta
-"test this app on a slow network with clumsy":
+**Option 2: install it as a Claude Code skill**, once per machine. Afterwards just ask "test this
+app on a slow network with clumsy":
 
 ```sh
 mkdir -p ~/.claude/skills/clumsy && curl -fsSL -o ~/.claude/skills/clumsy/SKILL.md \
   https://raw.githubusercontent.com/esabook/clumsy-droid/main/skills/clumsy/SKILL.md
 ```
 
-Untuk satu proyek saja, simpan di `.claude/skills/clumsy/SKILL.md` di repo proyek tersebut.
+For a single project, put it in `.claude/skills/clumsy/SKILL.md` in that project's repo instead.
 
-## Kontrol via adb (untuk AI agent)
+## adb control
 
-Hanya `adb shell` yang bisa memakai ini (dilindungi `android.permission.DUMP`).
+Only `adb shell` can use this (guarded by `android.permission.DUMP`).
 
 ```sh
-# Sekali per perangkat: lewati dialog izin VPN
+# Once per device: skip the VPN consent dialog
 adb shell appops set dev.clumsydroid ACTIVATE_VPN allow
 
-# Start / stop VPN (lewat activity transparan; jangan pakai `am start -W`)
+# Start / stop the VPN (through a transparent activity; do not use `am start -W`)
 adb shell am start -n dev.clumsydroid/.ControlActivity -a start --es target com.example.app --es clear true --es lag 200
 adb shell am start -n dev.clumsydroid/.ControlActivity -a stop
 
-# Ubah fungsi saat berjalan / baca status (broadcast: tidak membuka UI, app yang diuji tidak ter-pause)
+# Change functions live / read status (broadcast: no UI, the app under test is not paused)
 adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a set --es drop 5 --es drop_dir in --es lag off
 adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a status
-adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a pause    # atau: resume
+adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a pause    # or: resume
 ```
 
-Balasan ada di `data=` sebagai JSON: `{"ok":true,"action":...,"status":{...}}` atau
-`{"ok":false,"error":"..."}` (nilai salah → tidak ada yang diubah). `result=-1` berarti sukses.
+The reply is JSON on the `data=` line: `{"ok":true,"action":...,"status":{...}}` or
+`{"ok":false,"error":"..."}` (a bad value changes nothing). `result=-1` means success.
 
-| Key (`--es`) | Nilai |
+| Key (`--es`) | Value |
 |---|---|
 | `lag` | `<ms>` |
-| `drop`, `ood`, `reset` | `<persen>` |
-| `throttle` | `<ms>:<persen>[:drop]` |
-| `duplicate` | `<jumlah>:<persen>` |
-| `tamper` | `<persen>[:nochecksum]` |
+| `drop`, `ood`, `reset` | `<percent>` |
+| `throttle` | `<ms>:<percent>[:drop]` |
+| `duplicate` | `<count>:<percent>` |
+| `tamper` | `<percent>[:nochecksum]` |
 | `bandwidth` | `<KB/s>` |
-| `<fungsi>_dir` | `in` / `out` / `both` |
-| `off` | `lag,drop,...` atau `all` |
-| `clear` | `true` = mulai dari default |
-| `target` (hanya `start`) | nama package, atau `all` |
-| `filter` | ekspresi [filter](#filter), atau `all` untuk menghapus |
+| `<function>_dir` | `in` / `out` / `both` |
+| `off` | `lag,drop,...` or `all` |
+| `clear` | `true` = start from defaults |
+| `target` (`start` only) | package name, or `all` |
+| `filter` | a [filter](#filter) expression, or `all` to clear it |
 
-Nilai apa pun menyalakan fungsinya; `off` mematikannya.
+Any value turns its function on; `off` turns it off.
 
-Nilai yang mengandung spasi harus dikutip dua lapis, karena `adb shell` memecahnya lagi di sisi
-perangkat:
+Values containing spaces need two layers of quotes, because `adb shell` splits them again on the
+device:
 
 ```sh
 adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a set --es filter "'udp port 7777'"
 ```
 
-**Paralel:** Android hanya mengizinkan satu VPN aktif per perangkat, jadi konfigurasi bersifat global.
-Untuk beberapa agent sekaligus, beri setiap agent emulator/perangkat sendiri (`adb -s <serial>`).
+**In parallel:** Android allows only one active VPN per device, so the config is global. For
+several agents at once, give each its own emulator or device (`adb -s <serial>`).
 
 ## FAQ
 
-**Lag terasa jauh lebih besar dari nilai yang diset.**
-Lag berlaku per paket, per arah. Dengan lag 300 ms di IN dan OUT, satu ping (pergi dan pulang)
-bertambah 600 ms; di emulator, ping 13 ms menjadi sekitar 630 ms. Koneksi HTTPS baru butuh
-beberapa kali bolak-balik (handshake TCP, handshake TLS, lalu request), jadi lag-nya menumpuk.
-Halaman yang memuat beberapa request secara berurutan menumpuk lebih banyak lagi. Nilai parameter
-mengatur perilaku, bukan target total yang presisi.
+**Lag is much higher than the value I set.**
+Lag applies per packet, per direction. With 300 ms on both IN and OUT, one ping (there and back)
+gains 600 ms; on an emulator, a 13 ms ping became about 630 ms. A new HTTPS connection needs
+several round trips (TCP handshake, TLS handshake, then the request), so the lag adds up. A page
+that makes several requests in sequence adds up even more. The parameters control behaviour; they
+are not a precise total.
 
-**Apakah Clumsy menambah overhead?**
-Ya. Semua traffic aplikasi target melewati stack TCP/UDP userspace, meski tidak ada fungsi yang
-menyala atau paketnya tidak cocok dengan filter. Biasanya tidak terasa, tapi untuk hasil yang
-bersih pilih satu aplikasi sebagai target, bukan *All apps*.
+**Does Clumsy add overhead?**
+Yes. All of the target app's traffic goes through a userspace TCP/UDP stack, even when no function
+is on or packets do not match the filter. It is rarely noticeable, but for clean results target one
+app rather than *All apps*.
 
-**Filter `host ...` tidak kena.**
-Nama host dikenali dari jawaban DNS dan SNI HTTPS yang lewat setelah VPN aktif. Koneksi yang
-sudah terbuka sebelum Start tidak punya nama, jadi tutup lalu buka lagi aplikasinya setelah Start.
-Server yang dihubungi lewat IP langsung tanpa TLS juga tidak punya nama; pakai `ip` untuk itu.
-Bila *Private DNS* aktif, nama hanya dikenali dari SNI. Detailnya di [docs/filter.md](docs/filter.md).
-Cara paling mudah: pakai aplikasinya sebentar, lalu pilih host dari daftar *Seen hosts*.
+**A `host ...` filter does not match.**
+Host names are learned from DNS answers and HTTPS SNI seen after the VPN starts. Connections opened
+before Start have no name, so close and reopen the app after Start. Servers contacted by IP without
+TLS have no name either; use `ip` for those. With *Private DNS* on, names come from SNI only.
+Details in [docs/filter.md](docs/filter.md). The easiest way: use the app for a moment, then pick
+the host from the *Seen hosts* list.
 
-**Traffic tiba-tiba normal lagi.**
-Android hanya mengizinkan satu VPN aktif. Jika aplikasi VPN lain dinyalakan, Clumsy dicabut
-sistem dan berhenti sendiri (notifikasinya hilang). Hal yang sama terjadi bila prosesnya
-dimatikan oleh battery saver ROM tertentu; lihat [Notifikasi & panel melayang](#notifikasi--panel-melayang).
-Saat Clumsy berhenti, traffic kembali normal, bukan terblokir.
+**Traffic suddenly went back to normal.**
+Android allows only one active VPN. If another VPN app is turned on, the system revokes Clumsy and
+it stops (the notification disappears). The same happens if an aggressive battery saver kills the
+process; see [Notification & floating panel](#notification--floating-panel). When Clumsy stops,
+traffic returns to normal; it is not blocked.
 
-**Aplikasi yang diuji tidak bisa terhubung sama sekali.**
-Cek dulu apakah ada fungsi dengan Chance 100%, Bandwidth yang sangat kecil, atau Set TCP RST
-yang tinggi. Tekan Pause di notifikasi atau panel: jika aplikasinya langsung normal, penyebabnya
-adalah pengaturan gangguan. Jika tetap tidak bisa, kemungkinan aplikasinya memakai sesuatu yang
-belum didukung (lihat [Batasan](#batasan)), misalnya IPv6-only atau UDP P2P.
+**The app under test cannot connect at all.**
+First check for a function with 100% Chance, a very small Bandwidth, or a high Set TCP RST. Press
+Pause in the notification or panel: if the app recovers at once, the impairment settings are the
+cause. If not, the app probably uses something not yet supported (see [Limitations](#limitations)),
+such as IPv6-only servers or UDP P2P.
 
-**Apakah perlu root atau perubahan di aplikasi yang diuji?**
-Tidak. Clumsy hanya memakai izin VPN biasa, dan aplikasi yang diuji tidak perlu diubah.
+**Does it need root, or changes to the app under test?**
+No. Clumsy only uses the regular VPN permission, and the app under test needs no changes.
 
-## Cara kerja
+## How it works
 
 ```
-app ──► TUN ──► pipeline Outbound ──► stack TCP/UDP userspace ──► socket asli ──► internet
-app ◄── TUN ◄── pipeline Inbound  ◄──┘
+app ──► TUN ──► Outbound pipeline ──► userspace TCP/UDP stack ──► real sockets ──► internet
+app ◄── TUN ◄── Inbound pipeline  ◄──┘
 ```
 
-- `vpn/`: lapisan VPN dari [ProxyPin](https://github.com/wanghongenpin/proxypin) (Apache-2.0),
-  tanpa proxy. Penerima TCP diperbaiki agar urutannya ketat: segmen yang hilang atau tertukar
-  ditolak dengan duplicate ACK, sehingga TCP aplikasi melakukan retransmit dan stream tidak pernah rusak.
-- `impair/`: fungsi-fungsi clumsy, ditulis ulang dari perilaku
-  [source clumsy](https://github.com/jagt/clumsy) dengan urutan yang sama
+- `vpn/`: the VPN layer from [ProxyPin](https://github.com/wanghongenpin/proxypin) (Apache-2.0),
+  without the proxy. Its TCP receiver was made strictly in order: missing or reordered segments are
+  refused with a duplicate ACK, so the app's TCP retransmits and the stream is never corrupted.
+- `impair/`: clumsy's functions, rewritten from the behaviour of
+  [clumsy's source](https://github.com/jagt/clumsy) in the same order
   (lag → drop → throttle → duplicate → ood → tamper → reset → bandwidth).
 
-### Perbedaan dari clumsy
+### Differences from clumsy
 
-- **TCP inbound tidak benar-benar dibuang.** Stack ini tidak bisa retransmit ke aplikasi, jadi paket TCP
-  inbound yang "hilang" (drop, drop throttled, tamper tanpa checksum) dikirim terlambat, setelah jeda
-  retransmit sungguhan (RTO 200 ms, berlipat tiap kali hilang lagi). Efeknya sama bagi aplikasi.
-  Paket outbound dan UDP tetap benar-benar dibuang.
-- **Bandwidth** memakai antrean (pacing), bukan drop.
-- Tamper tanpa *Redo checksum* pada arah outbound = drop (penerima asli akan membuangnya).
+- **Inbound TCP is not really dropped.** This stack cannot retransmit to the app, so "lost" inbound
+  TCP packets (drop, drop throttled, tamper without checksum) are delivered late, after a real
+  retransmit delay (RTO 200 ms, doubling on each further loss). The effect on the app is the same.
+  Outbound and UDP packets are really dropped.
+- **Bandwidth** uses a queue (pacing), not drops.
+- Outbound tamper without *Redo checksum* is a drop (the real receiver would discard it anyway).
 
-### Batasan
+### Limitations
 
-- Hanya IPv4. IPv6 ikut dirutekan lalu dibuang, dan query DNS AAAA dijawab kosong supaya aplikasi
-  memakai IPv4. *Private DNS* (DoT) melewati filter ini, jadi sebaiknya dimatikan saat pengujian.
-- UDP: satu socket per tujuan. Game client-server dan QUIC jalan; P2P/NAT hole-punching dan datagram
-  yang terfragmentasi (lebih besar dari MTU 1500) belum didukung.
-- RST yang disuntikkan ke arah inbound tidak menutup socket upstream (dibiarkan sampai server menutupnya).
-- Kebiasaan bawaan ProxyPin: FIN dari aplikasi langsung menutup socket upstream (tidak ada half-close).
+- IPv4 only. IPv6 is routed and then dropped, and DNS AAAA queries get an empty answer so apps fall
+  back to IPv4. *Private DNS* (DoT) bypasses that empty-AAAA trick, so turn it off while testing.
+- UDP: one socket per destination. Client-server games and QUIC work; P2P/NAT hole punching and
+  fragmented datagrams (larger than the 1500 MTU) are not supported yet.
+- An RST injected inbound does not close the upstream socket (it stays until the server closes it).
+- Inherited from ProxyPin: a FIN from the app closes the upstream socket at once (no half-close).
 
-## Lisensi
+## License
 
-Lihat `NOTICE` dan `LICENSE-ProxyPin`. Berdasarkan ide dan perilaku
-[clumsy](https://github.com/jagt/clumsy) karya Chen Tao (MIT). Ikon dari [Lucide](https://lucide.dev) (ISC).
+See `NOTICE` and `LICENSE-ProxyPin`. Based on the idea and behaviour of
+[clumsy](https://github.com/jagt/clumsy) by Chen Tao (MIT). Icons from [Lucide](https://lucide.dev) (ISC).
