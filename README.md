@@ -4,7 +4,7 @@
 
 [Pengenalan](#pengenalan) · [Beraksi](#beraksi) · [Detail](#detail) · [Build](#build--install) ·
 [Istilah](#istilah) · [Manual](#pemakaian-layar) · [Filter](docs/filter.md) · [FAQ](#faq) ·
-[Kontrol adb](#kontrol-via-adb-untuk-ai-agent)
+[AI agent](#pakai-dengan-ai-agent) · [Kontrol adb](#kontrol-via-adb-untuk-ai-agent)
 
 Versi Android dari [clumsy](https://jagt.github.io/clumsy/) untuk Windows.
 
@@ -167,6 +167,33 @@ saat aplikasi yang diuji dipakai layar penuh atau Clumsy di-swipe dari Recents. 
 beberapa ROM (Xiaomi, Oppo, Vivo, dll.) punya battery saver agresif. Set battery Clumsy ke
 *No restrictions* di sana. Jika prosesnya tetap mati, VPN ikut lepas dan traffic kembali normal
 (bukan terblokir), dan notifikasinya hilang sebagai tanda.
+
+## Pakai dengan AI agent
+
+Semua yang perlu diketahui agent (install, perintah adb, format balasan, resep, jebakan) ada di
+[`skills/clumsy/SKILL.md`](skills/clumsy/SKILL.md). Tinggal copy salah satu cara di bawah.
+
+**Cara 1: copy prompt** (Claude Code, Codex, Cursor, Gemini CLI, atau agent lain yang bisa
+menjalankan `adb`). Ganti nama package dan skenarionya:
+
+```text
+Read https://raw.githubusercontent.com/esabook/clumsy-droid/main/skills/clumsy/SKILL.md
+and follow it to test com.example.app on the attached emulator under a bad network:
+lag 300 ms and 3% packet loss, only for traffic to api.example.com.
+Install Clumsy if it is missing, run the scenario, use the app's main flows,
+report what breaks (timeouts, missing retries, stuck loaders, crashes),
+then stop Clumsy.
+```
+
+**Cara 2: pasang sebagai skill Claude Code**, sekali per komputer. Setelah itu cukup minta
+"test this app on a slow network with clumsy":
+
+```sh
+mkdir -p ~/.claude/skills/clumsy && curl -fsSL -o ~/.claude/skills/clumsy/SKILL.md \
+  https://raw.githubusercontent.com/esabook/clumsy-droid/main/skills/clumsy/SKILL.md
+```
+
+Untuk satu proyek saja, simpan di `.claude/skills/clumsy/SKILL.md` di repo proyek tersebut.
 
 ## Kontrol via adb (untuk AI agent)
 

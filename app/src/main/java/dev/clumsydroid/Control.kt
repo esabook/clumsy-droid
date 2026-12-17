@@ -48,7 +48,7 @@ object Control {
             "start" -> {
                 if (!canStart) return fail("start needs: am start -n dev.clumsydroid/.ControlActivity -a start")
                 if (VpnService.prepare(context) != null) {
-                    return fail("VPN consent missing: open clumsy-droid once and press Start, " +
+                    return fail("VPN consent missing: open Clumsy once and press Start, " +
                         "or run: adb shell appops set dev.clumsydroid ACTIVATE_VPN allow")
                 }
                 Settings.setConfig(context, parsed.config)
