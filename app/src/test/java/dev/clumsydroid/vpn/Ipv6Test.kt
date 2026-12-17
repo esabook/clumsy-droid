@@ -87,14 +87,14 @@ class Ipv6Test {
         val tcp = TCPPacketFactory.createTCPHeader(buf)
         val reply = TCPPacketFactory.createSynAckPacketData(ip, tcp).buffer
         assertEquals(6, reply[0].toInt() shr 4)
-        assertEquals(60, reply.size)
-        assertEquals(20, ((reply[4].toInt() and 0xFF) shl 8) or (reply[5].toInt() and 0xFF)) // payload length
+        assertEquals(64, reply.size) // TCP header with the MSS option
+        assertEquals(24, ((reply[4].toInt() and 0xFF) shl 8) or (reply[5].toInt() and 0xFF)) // payload length
         assertArrayEquals(server, reply.copyOfRange(8, 24))
         assertArrayEquals(client, reply.copyOfRange(24, 40))
         assertTrue(verifies(reply, 40, 6))
         val back = PacketInfo.parse(reply)!!
         assertTrue(back.isV6 && back.isTcp)
-        assertEquals(1001L, TCPPacketFactory.createTCPHeader(ByteBuffer.wrap(reply, 40, 20)).ackNumber)
+        assertEquals(1001L, TCPPacketFactory.createTCPHeader(ByteBuffer.wrap(reply, 40, 24)).ackNumber)
 
         val data = TCPPacketFactory.createResponsePacketData(ip, tcp, "hello".toByteArray(), true, 1, 2, 0, 0)
         assertTrue(verifies(data, 40, 6))
@@ -183,6 +183,23 @@ class Ipv6Test {
         assertEquals(setOf("example.com"), Hosts.namesOf(server))
         assertTrue(Filter.parse("host example.com").matches(Filter.Packet(6, server, 443)))
         assertFalse(Filter.parse("host example.com").matches(Filter.Packet(6, client, 443)))
+    }
+
+    @Test
+    fun synAckAdvertisesMssAndClientMssIsRead() {
+        val opts = byteArrayOf(1, 1, 4, 2, 2, 4, 0x05, 0xA0.toByte()) // NOP NOP SACK-permitted MSS 1440
+        val syn = ByteBuffer.allocate(28).putShort(40000.toShort()).putShort(443).putInt(1).putInt(0)
+            .put((7 shl 4).toByte()).put(0x02).putShort(65535.toShort()).putShort(0).putShort(0).put(opts).array()
+        val buf = ByteBuffer.wrap(v6(6, syn))
+        val ip = IPPacketFactory.createIPHeader(buf)!!
+        val tcp = TCPPacketFactory.createTCPHeader(buf)
+        assertEquals(1440, tcp.mssOption())
+        val reply = TCPPacketFactory.createSynAckPacketData(ip, tcp).buffer
+        assertEquals(40 + 24, reply.size)
+        assertEquals(6, (reply[52].toInt() and 0xFF) shr 4) // data offset: 6 words
+        assertArrayEquals(byteArrayOf(2, 4, 0x05, 0xA0.toByte()), reply.copyOfRange(60, 64)) // 1500 - 40 - 20
+        assertTrue(verifies(reply, 40, 6))
+        assertEquals(0, TCPPacketFactory.createTCPHeader(ByteBuffer.wrap(tcpSyn(1, 2, 3))).mssOption())
     }
 
     @Test

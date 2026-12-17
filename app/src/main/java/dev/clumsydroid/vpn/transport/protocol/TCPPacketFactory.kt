@@ -1,5 +1,6 @@
 package dev.clumsydroid.vpn.transport.protocol
 
+import dev.clumsydroid.vpn.TunThread
 import dev.clumsydroid.vpn.transport.Packet
 import dev.clumsydroid.vpn.util.PacketUtil
 import java.nio.ByteBuffer
@@ -203,8 +204,10 @@ object TCPPacketFactory {
         tcp.timeStampReplyTo = tcp.timeStampSender
         tcp.timeStampSender = PacketUtil.currentTime
 
-        tcp.dataOffset = 5
-        tcp.options = null
+        // Our MSS: without it the client falls back to 536 (IPv4) / 1220 (IPv6) byte segments.
+        val mss = TunThread.MTU - ip.getIPHeaderLength() - 20
+        tcp.dataOffset = 6
+        tcp.options = byteArrayOf(2, 4, (mss shr 8).toByte(), mss.toByte())
         ip.totalLength = ip.getIPHeaderLength() + tcp.getTCPHeaderLength()
 
         return Packet(ip, tcp, createPacketData(ip, tcp, null))

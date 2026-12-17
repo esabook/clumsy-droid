@@ -357,7 +357,11 @@ class ConnectionHandler(
             return
         }
         synchronized(connection) {
-            connection.maxSegmentSize = tcpTransport.maxSegmentSize.toInt()
+            // Segments to the client: its MSS (RFC 9293 defaults when it sent none), at most what
+            // fits the tunnel's MTU.
+            val ownMss = TunThread.MTU - ipHeader.getIPHeaderLength() - 20
+            val clientMss = tcpHeader.mssOption().takeIf { it > 0 } ?: if (ipHeader.isV6) 1220 else 536
+            connection.maxSegmentSize = minOf(clientMss, ownMss)
             connection.sendUnAck = tcpTransport.sequenceNumber
             connection.sendNext = tcpTransport.sequenceNumber + 1
             connection.recSequence = tcpTransport.ackNumber

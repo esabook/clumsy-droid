@@ -130,9 +130,8 @@ class TCPHeader(
         byteBuffer.putShort(windowSize.toShort())
         byteBuffer.putShort(checksum.toShort())
         byteBuffer.putShort(urgentPointer.toShort())
-//        encodeTcpOptions()?.let {
-//            byteBuffer.put(it)
-//        }
+        // options as given (only the SYN-ACK carries any); the rest of the header stays zero padding
+        options?.let { byteBuffer.put(it, 0, minOf(it.size, tcpHeaderLength - 20)) }
 
         return tcpHeader
     }
@@ -143,6 +142,23 @@ class TCPHeader(
             dataOffset, isNS, flags, windowSize, checksum, urgentPointer,
             options
         )
+    }
+
+    /** The MSS option of a SYN, or 0 if it has none. Reads the options without keeping state. */
+    fun mssOption(): Int {
+        val o = options ?: return 0
+        var i = 0
+        while (i < o.size) {
+            val kind = o[i].toInt() and 0xFF
+            if (kind == 0) break
+            if (kind == 1) { i++; continue }
+            if (i + 1 >= o.size) break
+            val len = o[i + 1].toInt() and 0xFF
+            if (len < 2) break
+            if (kind == 2 && len == 4 && i + 3 < o.size) return ((o[i + 2].toInt() and 0xFF) shl 8) or (o[i + 3].toInt() and 0xFF)
+            i += len
+        }
+        return 0
     }
 
     private fun handleTcpOptions() {

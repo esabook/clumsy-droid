@@ -138,11 +138,10 @@ class SocketChannelReader {
 
         IPHeader ipHeader = connection.getLastIpHeader();
         TCPHeader tcpheader = connection.getLastTcpHeader();
-        // TODO What does 60 mean?
-        int max = connection.getMaxSegmentSize() - 60;
-
+        // Payload per segment: the MSS agreed in replySynAck.
+        int max = connection.getMaxSegmentSize();
         if (max < 1) {
-            max = 1024;
+            max = 536;
         }
 
         byte[] packetBody = connection.getReceivedData(max);
