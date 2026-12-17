@@ -1,0 +1,346 @@
+/*
+ * Derived from ProxyPin (https://github.com/wanghongenpin/proxypin), Apache-2.0.
+ * Changes for clumsy-droid:
+ *  - no proxy redirection: every TCP session connects straight to its destination;
+ *  - strict in-order TCP receive (the original accepted any seq >= expected, which silently
+ *    corrupted the stream once segments were dropped or reordered on purpose);
+ *  - pure ACKs no longer move the receive sequence;
+ *  - RST is handled before any other flag, and aborts the upstream socket with an RST too;
+ *  - DNS AAAA queries are answered empty so apps stay on IPv4, which this stack handles.
+ */
+package dev.clumsydroid.vpn
+
+import android.util.Log
+import dev.clumsydroid.vpn.Connection.Companion.getConnectionKey
+import dev.clumsydroid.vpn.socket.ClientPacketWriter
+import dev.clumsydroid.vpn.socket.SocketNIODataService
+import dev.clumsydroid.vpn.transport.icmp.ICMPPacket
+import dev.clumsydroid.vpn.transport.icmp.ICMPPacketFactory
+import dev.clumsydroid.vpn.transport.protocol.IP4Header
+import dev.clumsydroid.vpn.transport.protocol.IPPacketFactory
+import dev.clumsydroid.vpn.transport.protocol.TCPHeader
+import dev.clumsydroid.vpn.transport.protocol.TCPPacketFactory
+import dev.clumsydroid.vpn.transport.protocol.UDPHeader
+import dev.clumsydroid.vpn.transport.protocol.UDPPacketFactory
+import dev.clumsydroid.vpn.util.PacketUtil.intToIPAddress
+import java.io.IOException
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.nio.ByteBuffer
+import java.nio.channels.SelectionKey
+import java.nio.channels.SocketChannel
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+
+/** Handles packets the VPN clients send. Must be called from a single thread. */
+class ConnectionHandler(
+    private val manager: ConnectionManager,
+    private val nioService: SocketNIODataService,
+    private val writer: ClientPacketWriter
+) {
+    companion object {
+        private const val TAG = "ConnectionHandler"
+
+        /** Signed distance between two 32-bit TCP sequence numbers, wrap-around safe. */
+        fun seqDiff(a: Long, b: Long): Int = (a - b).toInt()
+    }
+
+    private val pingThreadPool: ExecutorService = ThreadPoolExecutor(
+        1, 20, 60L, TimeUnit.SECONDS, SynchronousQueue(), ThreadPoolExecutor.DiscardPolicy()
+    )
+
+    @Throws(IOException::class)
+    fun handlePacket(stream: ByteBuffer) {
+        stream.rewind()
+        // IPv6 and malformed packets return null and are dropped; see ClumsyVpnService.
+        val ipHeader = IPPacketFactory.createIP4Header(stream) ?: return
+        when (ipHeader.protocol.toInt()) {
+            6 -> handleTCPPacket(stream, ipHeader)
+            17 -> handleUDPPacket(stream, ipHeader)
+            1 -> handleICMPPacket(stream, ipHeader)
+            else -> Log.w(TAG, "Unsupported IP protocol: " + ipHeader.protocol)
+        }
+    }
+
+    // ---------------------------------------------------------------- UDP
+
+    @Throws(IOException::class)
+    private fun handleUDPPacket(clientPacketData: ByteBuffer, ipHeader: IP4Header) {
+        val udpHeader = UDPPacketFactory.createUDPHeader(clientPacketData)
+        if (udpHeader.destinationPort == 53 && answerAaaaEmpty(clientPacketData, ipHeader, udpHeader)) {
+            return
+        }
+        var connection = manager.getConnection(
+            Protocol.UDP, ipHeader.destinationIP, udpHeader.destinationPort,
+            ipHeader.sourceIP, udpHeader.sourcePort
+        )
+        val newSession = connection == null
+        if (connection == null) {
+            connection = manager.createUDPConnection(
+                ipHeader.destinationIP, udpHeader.destinationPort,
+                ipHeader.sourceIP, udpHeader.sourcePort
+            )
+        }
+        synchronized(connection) {
+            connection.lastIpHeader = ipHeader
+            connection.lastUdpHeader = udpHeader
+            manager.addClientData(clientPacketData, connection)
+            connection.isDataForSendingReady = true
+            if (newSession) nioService.registerSession(connection)
+            connection.subscribeKey(SelectionKey.OP_WRITE)
+            nioService.refreshSelect(connection)
+        }
+        manager.keepSessionAlive(connection)
+    }
+
+    /**
+     * Answers a plain DNS query for AAAA records with an empty NOERROR reply, so apps never
+     * try IPv6 addresses (IPv6 is routed into the tunnel and dropped there).
+     */
+    private fun answerAaaaEmpty(payload: ByteBuffer, ip: IP4Header, udp: UDPHeader): Boolean {
+        val start = payload.position()
+        val len = payload.limit() - start
+        if (len < 17) return false
+        val b = ByteArray(len)
+        payload.get(b)
+        payload.position(start)
+        val flags = ((b[2].toInt() and 0xFF) shl 8) or (b[3].toInt() and 0xFF)
+        val qdCount = ((b[4].toInt() and 0xFF) shl 8) or (b[5].toInt() and 0xFF)
+        if (flags and 0x8000 != 0 || qdCount != 1) return false
+        var i = 12
+        while (i < len && b[i].toInt() != 0) {
+            val l = b[i].toInt() and 0xFF
+            if (l and 0xC0 != 0) return false
+            i += l + 1
+        }
+        i++ // terminating zero
+        if (i + 4 > len) return false
+        val qType = ((b[i].toInt() and 0xFF) shl 8) or (b[i + 1].toInt() and 0xFF)
+        if (qType != 28) return false
+        val reply = b.copyOf(i + 4) // header + question only
+        reply[2] = (0x80 or (b[2].toInt() and 0x79)).toByte() // QR=1, keep opcode and RD
+        reply[3] = 0x80.toByte() // RA=1, RCODE=0
+        for (k in 6..11) reply[k] = 0 // AN/NS/AR count = 0
+        writer.write(UDPPacketFactory.createResponsePacket(ip, udp, reply))
+        return true
+    }
+
+    // ---------------------------------------------------------------- TCP
+
+    @Throws(IOException::class)
+    private fun handleTCPPacket(clientPacketData: ByteBuffer, ip4Header: IP4Header) {
+        val tcpHeader = TCPPacketFactory.createTCPHeader(clientPacketData)
+        val dataLength = clientPacketData.limit() - clientPacketData.position()
+        val sourceIP = ip4Header.sourceIP
+        val destinationIP = ip4Header.destinationIP
+        val sourcePort = tcpHeader.getSourcePort()
+        val destinationPort = tcpHeader.getDestinationPort()
+
+        if (tcpHeader.isRST()) {
+            resetTCPConnection(ip4Header, tcpHeader)
+            return
+        }
+        if (tcpHeader.isSYN()) {
+            replySynAck(ip4Header, tcpHeader)
+            return
+        }
+        if (!tcpHeader.isACK()) {
+            if (tcpHeader.isFIN()) {
+                val connection = manager.getConnection(
+                    Protocol.TCP, destinationIP, destinationPort, sourceIP, sourcePort
+                )
+                if (connection == null) ackFinAck(ip4Header, tcpHeader, null)
+                else manager.keepSessionAlive(connection)
+            }
+            return
+        }
+
+        val key = getConnectionKey(Protocol.TCP, destinationIP, destinationPort, sourceIP, sourcePort)
+        val connection = manager.getConnectionByKey(key)
+        if (connection == null) {
+            if (tcpHeader.isFIN()) sendLastAck(ip4Header, tcpHeader)
+            else sendRstPacket(ip4Header, tcpHeader, dataLength)
+            return
+        }
+
+        synchronized(connection) {
+            connection.lastIpHeader = ip4Header
+            connection.lastTcpHeader = tcpHeader
+
+            val diff = seqDiff(tcpHeader.sequenceNumber, connection.recSequence)
+            if (diff > 0) {
+                // A segment before this one is missing (dropped / reordered on purpose).
+                // Discard it and repeat the last ACK, so the client retransmits.
+                resendAck(connection)
+                manager.keepSessionAlive(connection)
+                return
+            }
+
+            if (dataLength > 0) {
+                initConnect(destinationIP, destinationPort, connection)
+                val overlap = -diff
+                if (overlap >= dataLength) {
+                    // Entirely old data (duplicate or retransmission): just re-ACK.
+                    resendAck(connection)
+                } else {
+                    clientPacketData.position(clientPacketData.position() + overlap)
+                    val added = manager.addClientData(clientPacketData, connection)
+                    sendAck(ip4Header, tcpHeader, added, connection)
+                }
+            } else {
+                acceptAck(tcpHeader, connection)
+                if (connection.isClosingConnection) {
+                    sendFinAck(ip4Header, tcpHeader, connection)
+                } else if (connection.isAckedToFin && !tcpHeader.isFIN()) {
+                    manager.closeConnection(Protocol.TCP, destinationIP, destinationPort, sourceIP, sourcePort)
+                }
+            }
+
+            if (tcpHeader.isPSH()) {
+                pushDataToDestination(connection, tcpHeader)
+            } else if (tcpHeader.isFIN()) {
+                ackFinAck(ip4Header, tcpHeader, connection)
+            }
+            if (!connection.isAbortingConnection) manager.keepSessionAlive(connection)
+        }
+    }
+
+    private fun initConnect(destinationIP: Int, destinationPort: Int, connection: Connection) {
+        if (connection.isInitConnect) return
+        connection.isInitConnect = true
+        try {
+            val channel = connection.channel as SocketChannel
+            connection.isConnected =
+                channel.connect(InetSocketAddress(intToIPAddress(destinationIP), destinationPort))
+            nioService.registerSession(connection)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to connect to ${intToIPAddress(destinationIP)}:$destinationPort", e)
+        }
+    }
+
+    private fun sendRstPacket(ip: IP4Header, tcp: TCPHeader, dataLength: Int) {
+        writer.write(TCPPacketFactory.createRstData(ip, tcp, dataLength))
+    }
+
+    private fun sendLastAck(ip: IP4Header, tcp: TCPHeader) {
+        writer.write(TCPPacketFactory.createResponseAckData(ip, tcp, tcp.sequenceNumber + 1))
+    }
+
+    private fun ackFinAck(ip: IP4Header, tcp: TCPHeader, connection: Connection?) {
+        val data = TCPPacketFactory.createFinAckData(
+            ip, tcp, tcp.sequenceNumber + 1, tcp.ackNumber, isFin = true, isAck = true
+        )
+        writer.write(data)
+        if (connection != null) {
+            connection.cancelKey()
+            manager.closeConnection(connection)
+        }
+    }
+
+    private fun sendFinAck(ip: IP4Header, tcp: TCPHeader, connection: Connection) {
+        val seq = tcp.ackNumber
+        writer.write(
+            TCPPacketFactory.createFinAckData(ip, tcp, tcp.sequenceNumber, seq, isFin = true, isAck = false)
+        )
+        connection.sendNext = seq + 1
+        connection.isClosingConnection = false
+    }
+
+    private fun pushDataToDestination(connection: Connection, tcp: TCPHeader) {
+        connection.isDataForSendingReady = true
+        connection.timestampReplyTo = tcp.timeStampSender
+        connection.timestampSender = System.currentTimeMillis().toInt()
+        connection.subscribeKey(SelectionKey.OP_WRITE)
+        nioService.refreshSelect(connection)
+    }
+
+    private fun sendAck(ipHeader: IP4Header, tcpHeader: TCPHeader, accepted: Int, connection: Connection) {
+        val ackNumber = connection.recSequence + accepted
+        connection.recSequence = ackNumber
+        writer.write(TCPPacketFactory.createResponseAckData(ipHeader, tcpHeader, ackNumber))
+    }
+
+    private fun resendAck(connection: Connection) {
+        writer.write(
+            TCPPacketFactory.createResponseAckData(
+                connection.lastIpHeader!!, connection.lastTcpHeader!!, connection.recSequence
+            )
+        )
+    }
+
+    private fun acceptAck(tcpHeader: TCPHeader, connection: Connection) {
+        if (seqDiff(tcpHeader.ackNumber, connection.sendUnAck) > 0 ||
+            tcpHeader.ackNumber == connection.sendNext
+        ) {
+            connection.sendUnAck = tcpHeader.ackNumber
+            connection.timestampReplyTo = tcpHeader.timeStampSender
+            connection.timestampSender = System.currentTimeMillis().toInt()
+        }
+    }
+
+    /** Client sent RST: drop the session and reset the upstream socket as well. */
+    private fun resetTCPConnection(ip: IP4Header, tcp: TCPHeader) {
+        val session = manager.getConnection(
+            Protocol.TCP, ip.destinationIP, tcp.getDestinationPort(), ip.sourceIP, tcp.getSourcePort()
+        ) ?: return
+        synchronized(session) {
+            session.isAbortingConnection = true
+            session.cancelKey()
+            try {
+                (session.channel as? SocketChannel)?.socket()?.setSoLinger(true, 0)
+            } catch (_: Exception) {
+            }
+            manager.closeConnection(session)
+        }
+    }
+
+    @Throws(IOException::class)
+    private fun replySynAck(ipHeader: IP4Header, tcpHeader: TCPHeader) {
+        ipHeader.identification = 0
+        val packet = TCPPacketFactory.createSynAckPacketData(ipHeader, tcpHeader)
+        val tcpTransport = packet.transportHeader as TCPHeader
+        val connection = manager.createTCPConnection(
+            ipHeader.destinationIP, tcpHeader.getDestinationPort(),
+            ipHeader.sourceIP, tcpHeader.getSourcePort()
+        )
+        if (connection.lastIpHeader != null) {
+            // Retransmitted or duplicated SYN for a session we already know.
+            resendAck(connection)
+            return
+        }
+        synchronized(connection) {
+            connection.maxSegmentSize = tcpTransport.maxSegmentSize.toInt()
+            connection.sendUnAck = tcpTransport.sequenceNumber
+            connection.sendNext = tcpTransport.sequenceNumber + 1
+            connection.recSequence = tcpTransport.ackNumber
+            connection.lastIpHeader = ipHeader
+            connection.lastTcpHeader = tcpHeader
+            writer.write(packet.buffer)
+        }
+    }
+
+    // ---------------------------------------------------------------- ICMP
+
+    private fun handleICMPPacket(clientPacketData: ByteBuffer, ipHeader: IP4Header) {
+        val requestPacket = ICMPPacketFactory.parseICMPPacket(clientPacketData)
+        if (requestPacket.type != ICMPPacket.ECHO_REQUEST_TYPE) return
+        pingThreadPool.execute {
+            try {
+                if (!InetAddress.getByName(intToIPAddress(ipHeader.destinationIP)).isReachable(10000)) return@execute
+                val response = ICMPPacketFactory.buildSuccessPacket(requestPacket)
+                val destination = ipHeader.destinationIP
+                ipHeader.destinationIP = ipHeader.sourceIP
+                ipHeader.sourceIP = destination
+                writer.write(ICMPPacketFactory.packetToBuffer(ipHeader, response))
+            } catch (e: Exception) {
+                Log.w(TAG, "ICMP failed: " + e.message)
+            }
+        }
+    }
+
+    fun shutdown() {
+        pingThreadPool.shutdownNow()
+    }
+}

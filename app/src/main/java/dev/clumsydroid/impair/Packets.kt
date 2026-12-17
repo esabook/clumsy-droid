@@ -1,0 +1,83 @@
+package dev.clumsydroid.impair
+
+/** Minimal read/write view over a raw IPv4 packet, enough for the impairment functions. */
+class PacketInfo private constructor(
+    val ipHeaderLen: Int,
+    val totalLen: Int,
+    val protocol: Int,
+    val payloadOffset: Int,
+) {
+    val isTcp get() = protocol == PROTO_TCP
+    val isUdp get() = protocol == PROTO_UDP
+    val payloadLen get() = totalLen - payloadOffset
+
+    companion object {
+        const val PROTO_TCP = 6
+        const val PROTO_UDP = 17
+        private const val TCP_FLAG_RST = 0x04
+
+        fun parse(b: ByteArray): PacketInfo? {
+            if (b.size < 20 || (b[0].toInt() shr 4) and 0xF != 4) return null
+            val ihl = (b[0].toInt() and 0xF) * 4
+            val total = minOf(u16(b, 2), b.size)
+            if (ihl < 20 || total < ihl) return null
+            val proto = b[9].toInt() and 0xFF
+            val payload = when (proto) {
+                PROTO_TCP -> if (total < ihl + 20) return null else ihl + ((b[ihl + 12].toInt() shr 4) and 0xF) * 4
+                PROTO_UDP -> if (total < ihl + 8) return null else ihl + 8
+                else -> total
+            }
+            return PacketInfo(ihl, total, proto, minOf(payload, total))
+        }
+
+        private fun u16(b: ByteArray, i: Int) = ((b[i].toInt() and 0xFF) shl 8) or (b[i + 1].toInt() and 0xFF)
+
+        private val TAMPER_PATTERNS = byteArrayOf(0x64, 0x13, 0x88.toByte(), 0x40, 0x1F, 0xA0.toByte(), 0xAA.toByte(), 0x55)
+        private var patIx = 0
+
+        /** Same bytes and pattern as clumsy's tamper.c: all of a short payload, else the middle quarter. */
+        fun tamper(b: ByteArray, info: PacketInfo) {
+            val off = info.payloadOffset
+            val len = info.payloadLen
+            if (len <= 0) return
+            val (start, count) = if (len <= 4) off to len else {
+                val q = len / 4
+                (off + len / 2 - q / 2 + 1) to q
+            }
+            for (i in start until start + count) {
+                b[i] = (b[i].toInt() xor TAMPER_PATTERNS[patIx++ and 7].toInt()).toByte()
+            }
+        }
+
+        fun setRst(b: ByteArray, info: PacketInfo) {
+            val i = info.ipHeaderLen + 13
+            b[i] = (b[i].toInt() or TCP_FLAG_RST).toByte()
+        }
+
+        /** Recomputes the TCP or UDP checksum (the IPv4 header checksum is unaffected). */
+        fun fixTransportChecksum(b: ByteArray, info: PacketInfo) {
+            val csumAt = when {
+                info.isTcp -> info.ipHeaderLen + 16
+                info.isUdp -> info.ipHeaderLen + 6
+                else -> return
+            }
+            b[csumAt] = 0
+            b[csumAt + 1] = 0
+            val segLen = info.totalLen - info.ipHeaderLen
+            var sum = 0L
+            for (i in 12 until 20 step 2) sum += u16(b, i) // source + destination address
+            sum += info.protocol
+            sum += segLen
+            var i = info.ipHeaderLen
+            while (i + 1 < info.totalLen) {
+                sum += u16(b, i); i += 2
+            }
+            if (i < info.totalLen) sum += (b[i].toInt() and 0xFF) shl 8
+            while (sum shr 16 != 0L) sum = (sum and 0xFFFF) + (sum shr 16)
+            var c = sum.inv().toInt() and 0xFFFF
+            if (c == 0 && info.isUdp) c = 0xFFFF
+            b[csumAt] = (c shr 8).toByte()
+            b[csumAt + 1] = c.toByte()
+        }
+    }
+}

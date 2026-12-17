@@ -1,0 +1,95 @@
+package dev.clumsydroid
+
+import android.app.Activity
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.net.VpnService
+import android.os.Bundle
+import android.util.Log
+import dev.clumsydroid.impair.ControlArgs
+
+/**
+ * adb control interface, for scripts and AI agents. Both entry points require
+ * android.permission.DUMP, which adb shell has and ordinary apps do not.
+ *
+ *   # change functions live, or read status (no UI, the app under test keeps running)
+ *   adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a set --es lag 300 --es drop 5
+ *   adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a status
+ *   adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a pause    # or resume
+ *
+ *   # start / stop the VPN (needs an activity: Android blocks starting it from the background)
+ *   adb shell am start -n dev.clumsydroid/.ControlActivity -a start --es target com.example.app
+ *   adb shell am start -n dev.clumsydroid/.ControlActivity -a stop
+ *
+ * See ControlArgs for the keys. Results are JSON: {"ok":true,...} or {"ok":false,"error":...}.
+ */
+object Control {
+    private const val TAG = "ClumsyControl"
+
+    /** Runs one command; returns the JSON reply. Starting needs a foreground context. */
+    fun handle(context: Context, action: String?, extras: Bundle?, canStart: Boolean): Pair<Boolean, String> {
+        Settings.load(context)
+        val args = extras?.keySet().orEmpty().mapNotNull { k ->
+            (extras?.get(k))?.let { k to it.toString() }
+        }.toMap()
+        val act = action?.substringAfterLast('.')?.lowercase()
+
+        val parsed = ControlArgs.apply(dev.clumsydroid.impair.Impairer.config, args - "target")
+        if (parsed.errors.isNotEmpty()) return fail(parsed.errors.joinToString("; "))
+
+        when (act) {
+            "status" -> {}
+            "set" -> Settings.setConfig(context, parsed.config)
+            "pause", "resume" -> {
+                Settings.setConfig(context, parsed.config)
+                ClumsyVpnService.setPaused(context, act == "pause")
+            }
+            "start" -> {
+                if (!canStart) return fail("start needs: am start -n dev.clumsydroid/.ControlActivity -a start")
+                if (VpnService.prepare(context) != null) {
+                    return fail("VPN consent missing: open clumsy-droid once and press Start, " +
+                        "or run: adb shell appops set dev.clumsydroid ACTIVATE_VPN allow")
+                }
+                Settings.setConfig(context, parsed.config)
+                args["target"]?.let { Settings.setTarget(context, it.takeUnless { t -> t == "all" || t.isBlank() }) }
+                ClumsyVpnService.start(context, Settings.target.value)
+            }
+            "stop" -> {
+                if (!canStart) return fail("stop needs: am start -n dev.clumsydroid/.ControlActivity -a stop")
+                ClumsyVpnService.stop(context)
+            }
+            else -> return fail("unknown action '$action': use set, status, pause, resume, start or stop")
+        }
+        // A start/stop takes effect asynchronously; "running" reports the state before it.
+        val status = ControlArgs.status(ClumsyVpnService.running.value, Settings.target.value,
+            dev.clumsydroid.impair.Impairer.config)
+        val reply = "{\"ok\":true,\"action\":\"$act\",\"status\":$status}"
+        Log.i(TAG, reply)
+        return true to reply
+    }
+
+    private fun fail(msg: String): Pair<Boolean, String> {
+        val reply = org.json.JSONObject().put("ok", false).put("error", msg).toString()
+        Log.w(TAG, reply)
+        return false to reply
+    }
+}
+
+class ControlReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val (ok, reply) = Control.handle(context, intent.action, intent.extras, canStart = false)
+        resultCode = if (ok) Activity.RESULT_OK else Activity.RESULT_CANCELED
+        resultData = reply
+    }
+}
+
+/** Invisible activity, finishes at once; only used to start or stop the VPN from adb. */
+class ControlActivity : Activity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        Control.handle(this, intent.action, intent.extras, canStart = true)
+        finish()
+        overridePendingTransition(0, 0)
+    }
+}

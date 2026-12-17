@@ -1,0 +1,74 @@
+/*
+ * Derived from ProxyVpnThread in ProxyPin (https://github.com/wanghongenpin/proxypin), Apache-2.0.
+ * Changed: no proxy; packets from the tunnel pass the outbound impairment pipeline before
+ * the userspace TCP/UDP stack, and packets to the tunnel pass the inbound one.
+ */
+package dev.clumsydroid.vpn
+
+import android.os.ParcelFileDescriptor
+import android.util.Log
+import dev.clumsydroid.impair.Direction
+import dev.clumsydroid.impair.Pipeline
+import dev.clumsydroid.vpn.socket.ClientPacketWriter
+import dev.clumsydroid.vpn.socket.SocketNIODataService
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.nio.ByteBuffer
+
+class TunThread(tun: ParcelFileDescriptor) : Thread("clumsy-tun") {
+    companion object {
+        private const val TAG = "TunThread"
+        const val MTU = 1500
+    }
+
+    @Volatile
+    private var running = true
+
+    private val tunIn = FileInputStream(tun.fileDescriptor).channel
+    private val tunOut = FileOutputStream(tun.fileDescriptor)
+
+    private val inbound = Pipeline(Direction.INBOUND, "in") { tunOut.write(it) }
+    private val writer = ClientPacketWriter(inbound)
+    private val nio = SocketNIODataService(writer)
+    private val nioThread = Thread(nio, "clumsy-nio")
+    private val handler = ConnectionHandler(ConnectionManager.instance, nio, writer)
+    private val outbound = Pipeline(Direction.OUTBOUND, "out") { handler.handlePacket(ByteBuffer.wrap(it)) }
+
+    override fun run() {
+        inbound.start()
+        outbound.start()
+        nioThread.start()
+        val buf = ByteBuffer.allocate(MTU)
+        try {
+            while (running) {
+                buf.clear()
+                val n = tunIn.read(buf)
+                if (n > 0) outbound.submit(buf.array().copyOf(n))
+            }
+        } catch (e: Exception) {
+            if (running) Log.e(TAG, "tunnel read failed", e)
+        } finally {
+            shutdown()
+        }
+    }
+
+    fun stopThread() {
+        running = false
+        interrupt()
+        try {
+            tunIn.close()
+        } catch (_: Exception) {
+        }
+        shutdown()
+    }
+
+    @Synchronized
+    private fun shutdown() {
+        outbound.stop()
+        inbound.stop()
+        nio.shutdown()
+        nioThread.interrupt()
+        handler.shutdown()
+        ConnectionManager.instance.closeAll()
+    }
+}

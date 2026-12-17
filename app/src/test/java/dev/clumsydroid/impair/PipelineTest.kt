@@ -1,0 +1,203 @@
+package dev.clumsydroid.impair
+
+import org.junit.After
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.concurrent.CopyOnWriteArrayList
+
+class PipelineTest {
+
+    private class Out(val atMs: Long, val data: ByteArray)
+
+    private val delivered = CopyOnWriteArrayList<Out>()
+    private val t0 = System.nanoTime()
+    private var pipeline: Pipeline? = null
+
+    private fun elapsed() = (System.nanoTime() - t0) / 1_000_000
+
+    private fun pipeline(dir: Direction, cfg: ClumsyConfig): Pipeline {
+        Impairer.config = cfg
+        return Pipeline(dir, "test") { delivered.add(Out(elapsed(), it)) }.also { it.start(); pipeline = it }
+    }
+
+    @After
+    fun tearDown() {
+        pipeline?.stop()
+        Impairer.config = ClumsyConfig()
+    }
+
+    private fun only(fn: Fn, cfg: ClumsyConfig = ClumsyConfig()) = cfg.with(fn, FnSwitch(enabled = true))
+
+    private fun waitFor(count: Int, timeoutMs: Long = 2000) {
+        val end = System.currentTimeMillis() + timeoutMs
+        while (delivered.size < count && System.currentTimeMillis() < end) Thread.sleep(5)
+    }
+
+    private fun ids() = delivered.map { it.data[PAYLOAD_AT].toInt() }
+
+    @Test
+    fun passesThroughUnchangedWhenNothingEnabled() {
+        val p = pipeline(Direction.INBOUND, ClumsyConfig())
+        val pkts = (1..20).map { tcp(it) }
+        pkts.forEach(p::submit)
+        waitFor(20)
+        assertEquals((1..20).toList(), ids())
+        pkts.zip(delivered).forEach { (a, b) -> assertArrayEquals(a, b.data) }
+    }
+
+    @Test
+    fun lagDelaysAndKeepsOrder() {
+        val p = pipeline(Direction.OUTBOUND, only(Fn.LAG).copy(lagMs = 150))
+        (1..10).forEach { p.submit(tcp(it)) }
+        waitFor(10)
+        assertEquals((1..10).toList(), ids())
+        assertTrue("released at ${delivered.first().atMs}", delivered.first().atMs >= 150)
+    }
+
+    @Test
+    fun lagOnlyAppliesToSelectedDirection() {
+        val cfg = ClumsyConfig().with(Fn.LAG, FnSwitch(enabled = true, inbound = false, outbound = true)).copy(lagMs = 500)
+        val p = pipeline(Direction.INBOUND, cfg)
+        p.submit(tcp(1))
+        waitFor(1)
+        assertTrue(delivered.first().atMs < 200)
+    }
+
+    @Test
+    fun dropRemovesOutboundAndUdp() {
+        val p = pipeline(Direction.INBOUND, only(Fn.DROP).copy(dropChance = 100.0))
+        p.submit(udp(1))
+        val q = Pipeline(Direction.OUTBOUND, "out") { delivered.add(Out(elapsed(), it)) }.apply { start() }
+        q.submit(tcp(2))
+        Thread.sleep(300)
+        q.stop()
+        assertTrue(delivered.isEmpty())
+    }
+
+    @Test
+    fun duplicateMakesCountCopies() {
+        val p = pipeline(Direction.OUTBOUND, only(Fn.DUPLICATE).copy(dupChance = 100.0, dupCount = 3))
+        p.submit(tcp(7))
+        waitFor(3)
+        Thread.sleep(50)
+        assertEquals(listOf(7, 7, 7), ids())
+    }
+
+    @Test
+    fun outOfOrderSwapsWithNextPacket() {
+        val p = pipeline(Direction.INBOUND, only(Fn.OOD).copy(oodChance = 100.0))
+        // Submit together so the swap partner is already there.
+        (1..3).forEach { p.submit(tcp(it)) }
+        waitFor(3)
+        assertEquals(listOf(2, 1, 3), ids())
+    }
+
+    @Test
+    fun throttleHoldsThenReleasesTogether() {
+        val p = pipeline(Direction.OUTBOUND, only(Fn.THROTTLE).copy(throttleChance = 100.0, throttleFrameMs = 200))
+        p.submit(tcp(1))
+        Thread.sleep(50)
+        p.submit(tcp(2))
+        waitFor(2)
+        assertEquals(listOf(1, 2), ids())
+        assertTrue(delivered.all { it.atMs >= 200 })
+        assertTrue(delivered[1].atMs - delivered[0].atMs < 30)
+    }
+
+    @Test
+    fun tamperWithChecksumKeepsPacketValid() {
+        val p = pipeline(Direction.INBOUND, only(Fn.TAMPER).copy(tamperChance = 100.0, tamperChecksum = true))
+        val original = tcp(1, payloadLen = 40)
+        p.submit(original.copyOf())
+        waitFor(1)
+        val got = delivered.single().data
+        assertFalse(original.contentEquals(got))
+        assertTrue(checksumValid(got))
+        assertArrayEquals(original.copyOf(36), got.copyOf(36)) // headers untouched up to the TCP checksum
+    }
+
+    @Test
+    fun inboundTcpCorruptWithoutChecksumIsFollowedByRetransmission() {
+        val p = pipeline(Direction.INBOUND, only(Fn.TAMPER).copy(tamperChance = 100.0, tamperChecksum = false))
+        val original = tcp(1, payloadLen = 40)
+        p.submit(original.copyOf())
+        waitFor(2)
+        assertEquals(2, delivered.size)
+        assertFalse(checksumValid(delivered[0].data))
+        assertArrayEquals(original, delivered[1].data)
+        assertTrue(delivered[1].atMs - delivered[0].atMs >= 195)
+    }
+
+    @Test
+    fun resetSetsRstFlag() {
+        val p = pipeline(Direction.INBOUND, only(Fn.RESET).copy(resetChance = 100.0))
+        p.submit(tcp(1))
+        waitFor(1)
+        val got = delivered.single().data
+        assertTrue(got[20 + 13].toInt() and 0x04 != 0)
+        assertTrue(checksumValid(got))
+    }
+
+    @Test
+    fun bandwidthPacesPackets() {
+        // 1 KB/s and ~1 KB of packets: the last one leaves about a second after the first.
+        val p = pipeline(Direction.INBOUND, only(Fn.BANDWIDTH).copy(bandwidthKBps = 1))
+        (1..4).forEach { p.submit(tcp(it, payloadLen = 216)) } // 256 bytes each
+        waitFor(4, timeoutMs = 3000)
+        assertEquals((1..4).toList(), ids())
+        val spread = delivered.last().atMs - delivered.first().atMs
+        assertTrue("spread $spread", spread in 650..900)
+    }
+
+    @Test
+    fun configRoundTripsThroughJson() {
+        val cfg = only(Fn.TAMPER, only(Fn.LAG)).copy(lagMs = 321, dropChance = 12.5, tamperChecksum = false)
+        assertEquals(cfg, ClumsyConfig.fromJson(cfg.toJson()))
+        assertEquals(ClumsyConfig(), ClumsyConfig.fromJson("not json"))
+    }
+
+    companion object {
+        private const val PAYLOAD_AT = 40 // first payload byte carries the packet id
+
+        fun tcp(id: Int, payloadLen: Int = 8): ByteArray = ipv4(6, 20, payloadLen, id).also {
+            it[20 + 12] = 0x50 // data offset 5
+            it[20 + 13] = 0x18 // PSH|ACK
+            PacketInfo.fixTransportChecksum(it, PacketInfo.parse(it)!!)
+        }
+
+        fun udp(id: Int): ByteArray = ipv4(17, 8, 8, id, payloadAt = 28)
+
+        private fun ipv4(proto: Int, l4: Int, payloadLen: Int, id: Int, payloadAt: Int = PAYLOAD_AT): ByteArray {
+            val total = 20 + l4 + payloadLen
+            val b = ByteArray(total)
+            b[0] = 0x45
+            b[2] = (total shr 8).toByte(); b[3] = total.toByte()
+            b[8] = 64
+            b[9] = proto.toByte()
+            byteArrayOf(10, 0, 0, 1).copyInto(b, 12)
+            byteArrayOf(93.toByte(), 184.toByte(), 216.toByte(), 34).copyInto(b, 16)
+            for (i in payloadAt until total) b[i] = (i * 7).toByte()
+            b[payloadAt] = id.toByte()
+            if (proto == 17) { b[24] = 0; b[25] = (8 + payloadLen).toByte() }
+            return b
+        }
+
+        /** Independent check: one's-complement sum over pseudo-header + segment must be 0xFFFF. */
+        fun checksumValid(b: ByteArray): Boolean {
+            fun u16(i: Int) = ((b[i].toInt() and 0xFF) shl 8) or (b[i + 1].toInt() and 0xFF)
+            val total = u16(2)
+            var sum = 0L
+            for (i in 12 until 20 step 2) sum += u16(i)
+            sum += b[9].toInt() and 0xFF
+            sum += total - 20
+            var i = 20
+            while (i + 1 < total) { sum += u16(i); i += 2 }
+            if (i < total) sum += (b[i].toInt() and 0xFF) shl 8
+            while (sum shr 16 != 0L) sum = (sum and 0xFFFF) + (sum shr 16)
+            return sum == 0xFFFFL
+        }
+    }
+}

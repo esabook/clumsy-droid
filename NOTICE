@@ -1,0 +1,14 @@
+clumsy-droid
+
+This product includes software derived from ProxyPin
+(https://github.com/wanghongenpin/proxypin, commit c8d70b59ed8b756783459e2e2ae01c8cd00265a0),
+Copyright wanghongen, licensed under the Apache License, Version 2.0 (see LICENSE-ProxyPin).
+The files under app/src/main/java/dev/clumsydroid/vpn/ come from its Android VPN layer;
+files that were changed say so in their header.
+
+The impairment functions reproduce the behaviour of clumsy
+(https://github.com/jagt/clumsy), MIT License. No clumsy source code is included.
+
+The launcher, notification and Quick Settings icons use the "snail" icon from Lucide (https://lucide.dev), ISC License,
+Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2022 as part of Feather (MIT),
+all other copyright (c) for Lucide are held by Lucide Contributors 2022.

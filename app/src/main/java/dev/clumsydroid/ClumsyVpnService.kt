@@ -1,0 +1,290 @@
+package dev.clumsydroid
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.provider.Settings as SystemSettings
+import dev.clumsydroid.impair.Fn
+import dev.clumsydroid.ui.FloatingPanel
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
+import android.net.ConnectivityManager
+import android.net.VpnService
+import android.os.Build
+import android.os.ParcelFileDescriptor
+import android.util.Log
+import dev.clumsydroid.impair.Impairer
+import dev.clumsydroid.vpn.TunThread
+import dev.clumsydroid.vpn.socket.ProtectSocket
+import dev.clumsydroid.vpn.socket.ProtectSocketHolder
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import java.net.Inet4Address
+
+/**
+ * The tunnel. All IPv4 traffic of the target app (or of every app but this one) enters the
+ * userspace stack through the impairment pipelines.
+ *
+ * IPv6 is routed in too, and dropped, so it cannot bypass the impairments; AAAA lookups get
+ * empty answers (see ConnectionHandler), so apps go straight to IPv4. That needs a DNS server
+ * reachable over IPv4: if the network has none, IPv6 is left outside the tunnel instead.
+ *
+ * While up it is a foreground service with an ongoing notification: quick PAUSE / RESUME and
+ * STOP, and a tap opens the floating panel (see FloatingPanel) over the app under test.
+ */
+/* protect(Socket) and protect(DatagramSocket) of ProtectSocket are VpnService's own. */
+class ClumsyVpnService : VpnService(), ProtectSocket {
+
+    companion object {
+        private const val TAG = "ClumsyVpnService"
+        private const val ACTION_START = "dev.clumsydroid.START"
+        private const val ACTION_STOP = "dev.clumsydroid.STOP"
+        private const val ACTION_PAUSE = "dev.clumsydroid.PAUSE"
+        private const val ACTION_RESUME = "dev.clumsydroid.RESUME"
+        private const val ACTION_PANEL = "dev.clumsydroid.PANEL"
+        private const val ACTION_SHOW_PANEL = "dev.clumsydroid.SHOW_PANEL"
+        private const val ACTION_REFRESH = "dev.clumsydroid.REFRESH"
+        private const val CHANNEL = "status"
+        private const val NOTIFICATION_ID = 1
+        private const val EXTRA_PACKAGE = "package"
+
+        private val _running = MutableStateFlow(false)
+        val running: StateFlow<Boolean> = _running
+
+        /** [targetPackage] null means every app except clumsy-droid. Call after VpnService.prepare(). */
+        fun start(context: Context, targetPackage: String?) {
+            context.startService(
+                Intent(context, ClumsyVpnService::class.java)
+                    .setAction(ACTION_START)
+                    .putExtra(EXTRA_PACKAGE, targetPackage)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.startService(Intent(context, ClumsyVpnService::class.java).setAction(ACTION_STOP))
+        }
+
+        /** Pause bypasses every function without dropping the tunnel or its connections. */
+        fun setPaused(context: Context, paused: Boolean) {
+            Impairer.paused = paused
+        }
+
+        /** Shows the floating panel (Quick Settings tile). */
+        fun showPanel(context: Context) {
+            if (_running.value) {
+                context.startService(Intent(context, ClumsyVpnService::class.java).setAction(ACTION_SHOW_PANEL))
+            }
+        }
+
+        /** Rebuilds the notification, e.g. after the overlay permission was granted. */
+        fun refresh(context: Context) {
+            if (_running.value) {
+                context.startService(Intent(context, ClumsyVpnService::class.java).setAction(ACTION_REFRESH))
+            }
+        }
+    }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var statusJob: kotlinx.coroutines.Job? = null
+    private val panel by lazy {
+        FloatingPanel(this,
+            onConfig = { Settings.setConfig(this, it) },
+            onPause = { Impairer.paused = it },
+            onStop = { exit() })
+    }
+
+    private var tun: ParcelFileDescriptor? = null
+    private var thread: TunThread? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_START -> startTunnel(intent.getStringExtra(EXTRA_PACKAGE))
+            ACTION_STOP -> exit()
+            ACTION_PAUSE -> Impairer.paused = true
+            ACTION_RESUME -> Impairer.paused = false
+            ACTION_PANEL -> if (_running.value && SystemSettings.canDrawOverlays(this)) {
+                if (panel.isShown) panel.hide() else panel.show()
+            }
+            ACTION_SHOW_PANEL -> if (_running.value && SystemSettings.canDrawOverlays(this)) panel.show()
+            ACTION_REFRESH -> if (_running.value) notifyStatus()
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun startTunnel(target: String?) {
+        stopTunnel()
+        Settings.load(this)
+        ProtectSocketHolder.setProtectSocket(this)
+        val builder = Builder()
+            .setSession("Clumsy")
+            .setMtu(TunThread.MTU)
+            .setBlocking(true)
+            .addAddress("10.111.222.1", 32)
+            .addRoute("0.0.0.0", 0)
+
+        val dns4 = underlyingIpv4Dns()
+        if (dns4.isNotEmpty()) {
+            dns4.forEach { builder.addDnsServer(it) }
+            builder.addAddress("fd00:111:222::1", 128).addRoute("::", 0)
+        }
+
+        try {
+            if (target != null) builder.addAllowedApplication(target)
+            else builder.addDisallowedApplication(packageName)
+        } catch (e: Exception) {
+            Log.e(TAG, "bad target $target", e)
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) builder.setMetered(false)
+
+        val fd = builder.establish() ?: run {
+            Log.e(TAG, "establish() returned null: VPN permission missing")
+            return
+        }
+        tun = fd
+        Impairer.resetCounters()
+        dev.clumsydroid.impair.Hosts.clear()
+        thread = TunThread(fd).also { it.start() }
+        Impairer.paused = false
+        _running.value = true
+        goForeground()
+    }
+
+    private fun exit() {
+        if (panel.isShown) panel.hide()
+        stopTunnel()
+        PanelTileService.refresh(this)
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    private fun goForeground() {
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL, "Running status", NotificationManager.IMPORTANCE_LOW).apply {
+                description = "Shown while clumsy-droid is impairing traffic; quick pause and stop."
+                setShowBadge(false)
+            })
+        val n = buildNotification()
+        if (Build.VERSION.SDK_INT >= 34) {
+            startForeground(NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } else {
+            startForeground(NOTIFICATION_ID, n)
+        }
+        // Keep the notification in step with the functions, pause and target, whoever changes them.
+        statusJob?.cancel()
+        statusJob = scope.launch {
+            combine(Impairer.configFlow, Impairer.pausedFlow, Settings.target) { _, _, _ -> }
+                .collect {
+                    if (_running.value) notifyStatus()
+                    PanelTileService.refresh(this@ClumsyVpnService)
+                }
+        }
+    }
+
+    private fun notifyStatus() {
+        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification())
+    }
+
+    private fun buildNotification(): Notification {
+        val cfg = Impairer.config
+        val paused = Impairer.paused
+        val target = Settings.target.value?.let { pkg ->
+            try { packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString() }
+            catch (_: Exception) { pkg }
+        } ?: "All apps"
+        val active = Fn.entries.filter { cfg.sw(it).enabled }.joinToString(" · ") { fn ->
+            val sw = cfg.sw(fn)
+            val dir = when {
+                sw.inbound && sw.outbound -> ""
+                sw.inbound -> " in"
+                sw.outbound -> " out"
+                else -> " (no direction)"
+            }
+            summary(fn, cfg) + dir
+        }.ifEmpty { "No function on" }
+        val scope = if (cfg.filter.isEmpty()) "" else "\nFilter: ${cfg.filter}"
+
+        fun service(action: String, code: Int) = PendingIntent.getService(this, code,
+            Intent(this, ClumsyVpnService::class.java).setAction(action),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+
+        // Tap: the floating panel when allowed, otherwise the app (which asks for the permission).
+        val tap = if (SystemSettings.canDrawOverlays(this)) service(ACTION_PANEL, 1)
+        else PendingIntent.getActivity(this, 2,
+            Intent(this, MainActivity::class.java).putExtra(MainActivity.EXTRA_ASK_OVERLAY, true)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+
+        return Notification.Builder(this, CHANNEL)
+            .setSmallIcon(R.drawable.ic_stat)
+            .setContentTitle(if (paused) "Paused · $target" else "Impairing · $target")
+            .setContentText(if (paused) "Traffic passes untouched" else active)
+            .setStyle(Notification.BigTextStyle().bigText((if (paused) "Traffic passes untouched\n$active" else active) + scope))
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .setCategory(Notification.CATEGORY_SERVICE)
+            .setContentIntent(tap)
+            .addAction(Notification.Action.Builder(null,
+                if (paused) "Resume" else "Pause",
+                service(if (paused) ACTION_RESUME else ACTION_PAUSE, 3)).build())
+            .addAction(Notification.Action.Builder(null, "Stop", service(ACTION_STOP, 4)).build())
+            .apply { if (Build.VERSION.SDK_INT >= 31) setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE) }
+            .build()
+    }
+
+    private fun summary(fn: Fn, c: dev.clumsydroid.impair.ClumsyConfig): String {
+        fun pct(v: Double) = if (v % 1.0 == 0.0) "${v.toInt()}%" else "%.1f%%".format(v)
+        return when (fn) {
+            Fn.LAG -> "Lag ${c.lagMs}ms"
+            Fn.DROP -> "Drop ${pct(c.dropChance)}"
+            Fn.THROTTLE -> "Throttle ${c.throttleFrameMs}ms ${pct(c.throttleChance)}"
+            Fn.DUPLICATE -> "Dup ${c.dupCount}× ${pct(c.dupChance)}"
+            Fn.OOD -> "OOD ${pct(c.oodChance)}"
+            Fn.TAMPER -> "Tamper ${pct(c.tamperChance)}"
+            Fn.RESET -> "RST ${pct(c.resetChance)}"
+            Fn.BANDWIDTH -> "BW ${c.bandwidthKBps}KB/s"
+        }
+    }
+
+    private fun stopTunnel() {
+        thread?.stopThread()
+        thread = null
+        try {
+            tun?.close()
+        } catch (_: Exception) {
+        }
+        tun = null
+        _running.value = false
+    }
+
+    private fun underlyingIpv4Dns(): List<java.net.InetAddress> {
+        return try {
+            val cm = getSystemService(ConnectivityManager::class.java) ?: return emptyList()
+            val network = cm.activeNetwork ?: return emptyList()
+            cm.getLinkProperties(network)?.dnsServers?.filterIsInstance<Inet4Address>().orEmpty()
+        } catch (e: Exception) {
+            Log.w(TAG, "cannot read the network's DNS servers; leaving IPv6 outside the tunnel", e)
+            emptyList()
+        }
+    }
+
+    override fun onRevoke() = exit()
+
+    override fun onDestroy() {
+        if (panel.isShown) panel.hide()
+        scope.cancel()
+        stopTunnel()
+        Impairer.paused = false
+        super.onDestroy()
+    }
+}
