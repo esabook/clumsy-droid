@@ -62,7 +62,7 @@ fun NetworkPage(
             "Save with SAVE on the NETWORK row while it shows Custom.")
         for (p in saved) {
             ListRow(p.name, "saved profile", p.matches(cfg), { update(p.applyTo(cfg)); onBack?.invoke() }) {
-                ConfirmKey(HwIcon.CLOSE, "DELETE", armed == "del:${p.name}",
+                ConfirmKey(HwIcon.TRASH, "DELETE", armed == "del:${p.name}",
                     { on -> armed = if (on) "del:${p.name}" else null }, { Settings.deleteProfile(context, p.name) },
                     danger = true, height = 28.dp)
             }
@@ -84,7 +84,7 @@ fun NetworkPage(
             val sc = Scenarios.find(sv.name)
             ListRow(sv.name, sc?.summary ?: "a profile is missing: ${sv.steps}", scenario?.name == sv.name,
                 { sc?.let { ScenarioRunner.start(it.name, it.steps) } }, enabled = running && sc != null) {
-                ConfirmKey(HwIcon.CLOSE, "DELETE", armed == "sc:${sv.name}",
+                ConfirmKey(HwIcon.TRASH, "DELETE", armed == "sc:${sv.name}",
                     { on -> armed = if (on) "sc:${sv.name}" else null }, { Settings.deleteScenario(context, sv.name) },
                     danger = true, height = 28.dp)
             }

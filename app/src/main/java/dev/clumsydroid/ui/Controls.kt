@@ -1,5 +1,6 @@
 package dev.clumsydroid.ui
 
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -220,7 +221,18 @@ fun HwKey(
     }
 }
 
-enum class HwIcon { PAUSE, PLAY, STOP, CLOSE, LIST, HELP, REC }
+enum class HwIcon { PAUSE, PLAY, STOP, CLOSE, LIST, HELP, REC, TRASH, SHARE }
+
+private fun svgPaths(vararg d: String) = d.map { androidx.compose.ui.graphics.vector.PathParser().parsePathString(it).toPath() }
+
+private val TRASH_PATHS by lazy {
+    svgPaths("M10 11v6", "M14 11v6", "M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6", "M3 6h18",
+        "M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2")
+}
+private val SHARE_PATHS by lazy {
+    svgPaths("M21 5a3 3 0 1 1-6 0a3 3 0 1 1 6 0", "M9 12a3 3 0 1 1-6 0a3 3 0 1 1 6 0",
+        "M21 19a3 3 0 1 1-6 0a3 3 0 1 1 6 0", "M8.59 13.51L15.42 17.49", "M15.41 6.51L8.59 10.49")
+}
 
 /** Small glyphs drawn on canvas, so no icon library is needed. */
 @Composable
@@ -253,6 +265,15 @@ fun HwGlyph(icon: HwIcon, color: Color, size: Dp = 12.dp) {
                 val y = h * (0.18f + 0.32f * k)
                 drawLine(color, Offset(w * 0.08f, y), Offset(w * 0.92f, y), stroke,
                     androidx.compose.ui.graphics.StrokeCap.Round)
+            }
+            // Lucide "trash" and "share-2" (24-unit outlines), scaled to the glyph.
+            HwIcon.TRASH, HwIcon.SHARE -> {
+                val k = w / 24f
+                scale(k, k, pivot = Offset.Zero) {
+                    val st = androidx.compose.ui.graphics.drawscope.Stroke(2.4f,
+                        cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round)
+                    for (path in if (icon == HwIcon.TRASH) TRASH_PATHS else SHARE_PATHS) drawPath(path, color, style = st)
+                }
             }
             HwIcon.CLOSE -> {
                 drawLine(color, Offset(w * 0.1f, h * 0.1f), Offset(w * 0.9f, h * 0.9f), stroke,
@@ -301,12 +322,36 @@ fun ConfirmKey(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
     ) {
-        HwGlyph(icon, if (armed) tint else p.text)
+        HwGlyph(icon, if (armed) tint else p.text, size = if (icon.outline) 16.dp else 12.dp)
         if (armed) {
             Spacer(Modifier.width(7.dp))
             Text(label, color = tint, fontSize = 11.sp, fontWeight = FontWeight.Bold,
                 letterSpacing = 0.5.sp, maxLines = 1, softWrap = false)
         }
+    }
+}
+
+/** Outline icons (Lucide) read better a little larger than the filled glyphs. */
+val HwIcon.outline: Boolean get() = this == HwIcon.TRASH || this == HwIcon.SHARE
+
+/** A key with an icon and a label, e.g. SHARE. */
+@Composable
+fun IconTextKey(icon: HwIcon, label: String, onClick: () -> Unit, height: Dp = 30.dp) {
+    val p = LocalHw.current
+    val shape = RoundedCornerShape(8.dp)
+    Row(
+        Modifier
+            .height(height)
+            .background(Brush.verticalGradient(listOf(p.keyTop, p.key)), shape)
+            .border(1.dp, p.keyEdge, shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        HwGlyph(icon, p.text, size = if (icon.outline) 16.dp else 12.dp)
+        Text(label, color = p.text, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.5.sp,
+            maxLines = 1, softWrap = false)
     }
 }
 

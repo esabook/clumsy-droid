@@ -52,8 +52,8 @@ fun CapturesPage(onBack: (() -> Unit)?, embedded: Boolean = false) {
                 open == f.name, { open = if (open == f.name) null else f.name })
             if (open == f.name && !recording) {
                 Row(Modifier.padding(start = 14.dp, end = 14.dp, bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    HwKey("SHARE", false, { share(context, f) }, led = false, fontSize = 10.sp, hPad = 14.dp)
-                    ConfirmKey(HwIcon.CLOSE, "DELETE", armed == f.name, { on -> armed = if (on) f.name else null }, {
+                    IconTextKey(HwIcon.SHARE, "SHARE", { share(context, f) })
+                    ConfirmKey(HwIcon.TRASH, "DELETE", armed == f.name, { on -> armed = if (on) f.name else null }, {
                         f.delete(); open = null; files = Capture.list(context.filesDir)
                     }, danger = true, height = 30.dp)
                 }
