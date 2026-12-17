@@ -170,8 +170,14 @@ The **NETWORK** page (the key at the end of the NETWORK row) also has:
   *Train through a tunnel* (4G → 2G → Offline → 3G), *Flaky Wi-Fi*, *Wi-Fi to mobile handover*
   (weak Wi-Fi → cut connections → 4G). The NETWORK row shows the running step and a countdown;
   CANCEL stops it. Your own settings are never changed and apply again when it ends.
-- **Setup**: EXPORT writes the settings, target app and saved profiles to one JSON file; IMPORT
-  reads one back (it replaces the settings and target, and adds the profiles).
+  Make your own in the field under the list: `Commute = 4g:10, offline:5, cut, 3g:20` (a preset
+  key or saved profile name, then seconds; `cut` cuts all connections). The same name replaces it;
+  ✕ (tapped twice) deletes it.
+- **IP version**: *IPv4 only* behaves like a network without IPv6: IPv6 is dropped and DNS AAAA
+  lookups are answered empty, to test that the app works on IPv4-only networks. The NETWORK row
+  shows *IPv4 only* while it is on.
+- **Setup**: EXPORT writes the settings, target app, saved profiles and scenarios to one JSON file;
+  IMPORT reads one back (it replaces the settings and target, and adds the profiles and scenarios).
 
 **Packet capture**
 
@@ -302,6 +308,7 @@ The reply is JSON on the `data=` line: `{"ok":true,"action":...,"status":{...}}`
 | `tamper` | `<percent>[:nochecksum]` |
 | `bandwidth` | `<KB/s>[:<upload KB/s>]` (one value = both) |
 | `profile` | a [network preset](#using-the-app) key (`3g`, `4g`, `offline`, ...) or a saved profile name (applied before the other keys) |
+| `ipv6` | `off` = IPv4 only (IPv6 dropped, AAAA answered empty); `on` = back to normal |
 | `<function>_dir` | `in` / `out` / `both` |
 | `off` | `lag,drop,...` or `all` |
 | `clear` | `true` = start from defaults |
@@ -317,8 +324,9 @@ device:
 adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a set --es filter "'udp port 7777'"
 ```
 
-Scenario keys: `offline-10s`, `2g-60s`, `cut`, `elevator`, `tunnel`, `flaky-wifi`, `handover`. `steps`
-takes `<preset or saved profile>:<seconds>` and `cut`, separated by commas.
+Scenario keys: `offline-10s`, `2g-60s`, `cut`, `elevator`, `tunnel`, `flaky-wifi`, `handover`, or the
+name of a scenario you saved. `steps` takes `<preset or saved profile>:<seconds>` and `cut`, separated
+by commas.
 
 **In parallel:** Android allows only one active VPN per device, so the config is global. For
 several agents at once, give each its own emulator or device (`adb -s <serial>`).

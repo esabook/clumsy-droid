@@ -67,6 +67,9 @@ class ConnectionHandler(
     @Volatile
     var ipv6Upstream = false
 
+    /** IPv6 goes out only when the network has it and the user has not asked for IPv4 only. */
+    private val ipv6Allowed get() = ipv6Upstream && !dev.clumsydroid.impair.Impairer.effective.ipv4Only
+
     private val pingThreadPool: ExecutorService = ThreadPoolExecutor(
         1, 20, 60L, TimeUnit.SECONDS, SynchronousQueue(), ThreadPoolExecutor.DiscardPolicy()
     )
@@ -76,7 +79,7 @@ class ConnectionHandler(
         stream.rewind()
         // Malformed packets, IPv6 fragments and IPsec return null and are dropped.
         val ipHeader = IPPacketFactory.createIPHeader(stream) ?: return
-        if (ipHeader.isV6 && !ipv6Upstream) return
+        if (ipHeader.isV6 && !ipv6Allowed && !isDnsOverIpv6(stream, ipHeader)) return
         when (ipHeader.protocol) {
             6 -> handleTCPPacket(stream, ipHeader)
             17 -> handleUDPPacket(stream, ipHeader)
@@ -86,12 +89,20 @@ class ConnectionHandler(
         }
     }
 
+    /**
+     * With IPv4 only on a network that has IPv6, the tunnel's DNS servers may be IPv6 ones: their
+     * queries still go through (and AAAA is answered empty), or every lookup would stall.
+     */
+    private fun isDnsOverIpv6(stream: ByteBuffer, ip: IPHeader): Boolean =
+        ipv6Upstream && ip.protocol == 17 && stream.remaining() >= 8 &&
+            (stream.getShort(stream.position() + 2).toInt() and 0xFFFF) == 53
+
     // ---------------------------------------------------------------- UDP
 
     @Throws(IOException::class)
     private fun handleUDPPacket(clientPacketData: ByteBuffer, ipHeader: IPHeader) {
         val udpHeader = UDPPacketFactory.createUDPHeader(clientPacketData)
-        if (!ipv6Upstream && udpHeader.destinationPort == 53 && answerAaaaEmpty(clientPacketData, ipHeader, udpHeader)) {
+        if (!ipv6Allowed && udpHeader.destinationPort == 53 && answerAaaaEmpty(clientPacketData, ipHeader, udpHeader)) {
             return
         }
         var connection = manager.getConnection(

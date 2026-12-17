@@ -20,6 +20,7 @@ import dev.clumsydroid.Settings
 import dev.clumsydroid.impair.ClumsyConfig
 import dev.clumsydroid.impair.NetProfiles
 import dev.clumsydroid.impair.SavedProfiles
+import dev.clumsydroid.impair.SavedScenarios
 import dev.clumsydroid.impair.ScenarioRunner
 import dev.clumsydroid.impair.Scenarios
 
@@ -40,6 +41,8 @@ fun NetworkPage(
     val running by ClumsyVpnService.running.collectAsState()
     val scenario by ScenarioRunner.state.collectAsState()
     val saved by SavedProfiles.list.collectAsState()
+    val savedScenarios by SavedScenarios.list.collectAsState()
+    var scenarioError by remember { mutableStateOf<String?>(null) }
     var armed by remember { mutableStateOf<String?>(null) }
     var nameError by remember { mutableStateOf<String?>(null) }
 
@@ -81,6 +84,10 @@ fun NetworkPage(
         nameError?.let { androidx.compose.material3.Text(it, color = Hw.Danger, fontSize = 10.sp,
             modifier = Modifier.padding(horizontal = 14.dp)) }
 
+        PageSection("IP version")
+        ListRow("IPv4 only", "like a network without IPv6: IPv6 is dropped, AAAA lookups answered empty",
+            cfg.ipv4Only, { update(cfg.copy(ipv4Only = !cfg.ipv4Only)) })
+
         val note = if (running) null else "Start the VPN to run these."
         PageSection("Events", note ?: "One-shot; your settings come back afterwards.")
         for (s in Scenarios.all.filter { it.event }) {
@@ -90,9 +97,27 @@ fun NetworkPage(
         for (s in Scenarios.all.filter { !it.event }) {
             ListRow(s.name, s.summary, scenario?.name == s.name, { ScenarioRunner.start(s.name, s.steps) }, enabled = running)
         }
+        for (sv in savedScenarios) {
+            val sc = Scenarios.find(sv.name)
+            ListRow(sv.name, sc?.summary ?: "a profile is missing: ${sv.steps}", scenario?.name == sv.name,
+                { sc?.let { ScenarioRunner.start(it.name, it.steps) } }, enabled = running && sc != null) {
+                ConfirmKey(HwIcon.CLOSE, "DELETE", armed == "sc:${sv.name}",
+                    { on -> armed = if (on) "sc:${sv.name}" else null }, { Settings.deleteScenario(context, sv.name) },
+                    danger = true, height = 28.dp)
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            ValueField(null, "", "", { t ->
+                scenarioError = if (t.isBlank()) null else Settings.saveScenario(context, t)
+                scenarioError == null
+            }, Modifier.weight(1f), text = true, placeholder = "new: name = 4g:10, offline:5, cut")
+        }
+        scenarioError?.let { androidx.compose.material3.Text(it, color = Hw.Danger, fontSize = 10.sp,
+            modifier = Modifier.padding(horizontal = 14.dp)) }
 
         if (onExport != null && onImport != null) {
-            PageSection("Setup", "Settings, target app and saved profiles as one JSON file.")
+            PageSection("Setup", "Settings, target app, saved profiles and scenarios as one JSON file.")
             Row(Modifier.padding(horizontal = 14.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 HwKey("EXPORT", false, onExport, led = false, fontSize = 10.sp, hPad = 14.dp)
                 HwKey("IMPORT", false, onImport, led = false, fontSize = 10.sp, hPad = 14.dp)

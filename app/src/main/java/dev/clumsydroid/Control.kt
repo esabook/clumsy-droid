@@ -63,8 +63,10 @@ object Control {
                 val stepsText = args["steps"]
                 when {
                     key != null -> {
-                        val sc = dev.clumsydroid.impair.Scenarios.byKey(key) ?: return fail("scenario: unknown '$key', use one of " +
-                            dev.clumsydroid.impair.Scenarios.all.joinToString(", ") { it.key } + ", or steps=<profile>:<s>,...")
+                        val sc = dev.clumsydroid.impair.Scenarios.find(key) ?: return fail("scenario: unknown '$key', use one of " +
+                            (dev.clumsydroid.impair.Scenarios.all.map { it.key } +
+                                dev.clumsydroid.impair.SavedScenarios.list.value.map { it.name }).joinToString(", ") +
+                            ", or steps=<profile>:<s>,...")
                         dev.clumsydroid.impair.ScenarioRunner.start(sc.name, sc.steps)
                     }
                     stepsText != null -> {

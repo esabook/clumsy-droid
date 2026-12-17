@@ -21,7 +21,7 @@ object ControlArgs {
         "lag" to Fn.LAG, "drop" to Fn.DROP, "throttle" to Fn.THROTTLE, "duplicate" to Fn.DUPLICATE,
         "ood" to Fn.OOD, "tamper" to Fn.TAMPER, "reset" to Fn.RESET, "bandwidth" to Fn.BANDWIDTH,
     )
-    private val OTHER_KEYS = setOf("off", "clear", "target", "filter", "profile")
+    private val OTHER_KEYS = setOf("off", "clear", "target", "filter", "profile", "ipv6")
 
     class Result(val config: ClumsyConfig, val errors: List<String>)
 
@@ -52,6 +52,14 @@ object ControlArgs {
                 FN_KEYS[n] ?: run { errors += "off: unknown function '$n'"; null }
             }
             fns.forEach { c = c.with(it, c.sw(it).copy(enabled = false)) }
+        }
+
+        args["ipv6"]?.let { v ->
+            when (v.trim().lowercase()) {
+                "on", "true" -> c = c.copy(ipv4Only = false)
+                "off", "false" -> c = c.copy(ipv4Only = true)
+                else -> errors += "ipv6: use on or off"
+            }
         }
 
         args["filter"]?.let { v ->

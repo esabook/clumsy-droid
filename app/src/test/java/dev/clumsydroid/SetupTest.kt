@@ -5,6 +5,7 @@ import dev.clumsydroid.impair.Fn
 import dev.clumsydroid.impair.FnSwitch
 import dev.clumsydroid.impair.Impairer
 import dev.clumsydroid.impair.SavedProfiles
+import dev.clumsydroid.impair.SavedScenarios
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -16,6 +17,7 @@ class SetupTest {
     @After
     fun tearDown() {
         SavedProfiles.set(emptyList())
+        SavedScenarios.set(emptyList())
         Impairer.config = ClumsyConfig()
     }
 
@@ -29,6 +31,11 @@ class SetupTest {
         assertTrue(setup.hasTarget); assertNull(setup.target) // "all"
         assertEquals(listOf("Office"), setup.profiles.map { it.name })
         assertEquals(9, setup.profiles[0].config.lagMs)
+        assertTrue(setup.scenarios.isEmpty())
+
+        SavedScenarios.put("Commute", "office:10,cut")
+        val (again, _) = Settings.parseSetup(Settings.exportSetup())
+        assertEquals(listOf("Commute" to "office:10,cut"), again!!.scenarios.map { it.name to it.steps })
     }
 
     @Test

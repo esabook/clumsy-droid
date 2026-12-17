@@ -169,9 +169,14 @@ Halaman **NETWORK** (tombol di ujung baris NETWORK) juga berisi:
   *Train through a tunnel* (4G → 2G → Offline → 3G), *Flaky Wi-Fi*, *Wi-Fi to mobile handover*
   (Wi-Fi lemah → putus semua koneksi → 4G). Baris NETWORK menampilkan langkah yang sedang berjalan
   dan hitung mundurnya; CANCEL menghentikannya. Pengaturan Anda sendiri tidak diubah dan berlaku lagi
-  setelah selesai.
-- **Setup**: EXPORT menulis pengaturan, aplikasi target, dan profil tersimpan ke satu file JSON;
-  IMPORT membacanya kembali (pengaturan dan target diganti, profil ditambahkan).
+  setelah selesai. Buat skenario sendiri di kolom di bawah daftar: `Commute = 4g:10, offline:5, cut,
+  3g:20` (key preset atau nama profil tersimpan, lalu detik; `cut` memutus semua koneksi). Nama yang
+  sama menggantikannya; ✕ (ketuk dua kali) menghapusnya.
+- **IP version**: *IPv4 only* meniru jaringan tanpa IPv6: IPv6 dibuang dan query DNS AAAA dijawab
+  kosong, untuk menguji apakah aplikasi tetap jalan di jaringan IPv4 saja. Baris NETWORK
+  menampilkan *IPv4 only* selama aktif.
+- **Setup**: EXPORT menulis pengaturan, aplikasi target, profil, dan skenario tersimpan ke satu file
+  JSON; IMPORT membacanya kembali (pengaturan dan target diganti, profil dan skenario ditambahkan).
 
 **Rekam paket (PCAP)**
 
@@ -305,6 +310,7 @@ Balasan ada di `data=` sebagai JSON: `{"ok":true,"action":...,"status":{...}}` a
 | `tamper` | `<persen>[:nochecksum]` |
 | `bandwidth` | `<KB/s>[:<KB/s unggah>]` (satu nilai = keduanya) |
 | `profile` | key [preset jaringan](#pemakaian-layar) (`3g`, `4g`, `offline`, ...) atau nama profil tersimpan (diterapkan sebelum key lain) |
+| `ipv6` | `off` = IPv4 saja (IPv6 dibuang, AAAA dijawab kosong); `on` = kembali normal |
 | `<fungsi>_dir` | `in` / `out` / `both` |
 | `off` | `lag,drop,...` atau `all` |
 | `clear` | `true` = mulai dari default |
@@ -320,8 +326,9 @@ perangkat:
 adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a set --es filter "'udp port 7777'"
 ```
 
-Key skenario: `offline-10s`, `2g-60s`, `cut`, `elevator`, `tunnel`, `flaky-wifi`, `handover`. `steps`
-berisi `<preset atau profil tersimpan>:<detik>` dan `cut`, dipisah koma.
+Key skenario: `offline-10s`, `2g-60s`, `cut`, `elevator`, `tunnel`, `flaky-wifi`, `handover`, atau nama
+skenario yang Anda simpan. `steps` berisi `<preset atau profil tersimpan>:<detik>` dan `cut`, dipisah
+koma.
 
 **Paralel:** Android hanya mengizinkan satu VPN aktif per perangkat, jadi konfigurasi bersifat global.
 Untuk beberapa agent sekaligus, beri setiap agent emulator/perangkat sendiri (`adb -s <serial>`).

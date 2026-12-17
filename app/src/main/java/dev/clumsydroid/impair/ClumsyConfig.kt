@@ -51,6 +51,8 @@ data class ClumsyConfig(
     val bandwidthUpKBps: Int = 10,       // 0..99999
     /** Only matching packets are impaired; blank means all of the target's traffic (see Filter). */
     val filter: String = "",
+    /** Behave like a network without IPv6: IPv6 is dropped and DNS AAAA lookups answered empty. */
+    val ipv4Only: Boolean = false,
 ) {
     fun sw(fn: Fn): FnSwitch = switches[fn] ?: FnSwitch()
 
@@ -79,6 +81,7 @@ data class ClumsyConfig(
         put("bandwidthKBps", bandwidthKBps)
         put("bandwidthUpKBps", bandwidthUpKBps)
         put("filter", filter)
+        put("ipv4Only", ipv4Only)
     }.toString()
 
     companion object {
@@ -114,6 +117,7 @@ data class ClumsyConfig(
                     filter = o.optString("filter", "").let { f ->
                         if (Filter.check(f) == null) Filter.normalize(f) else ""
                     },
+                    ipv4Only = o.optBoolean("ipv4Only", false),
                 )
             } catch (_: Exception) {
                 ClumsyConfig()

@@ -101,6 +101,7 @@ adb shell am broadcast -n $C/.ControlReceiver -a set --es filter "'udp and not p
 | Network change (all connections drop) | `-a cut` |
 | Elevator / tunnel / flaky Wi-Fi / Wi-Fi→mobile | `-a scenario --es scenario elevator` (`tunnel`, `flaky-wifi`, `handover`) |
 | Offline for N seconds, then back | `-a scenario --es steps "offline:N"` |
+| Network without IPv6 (IPv4 only) | `--es ipv6 off` (back: `--es ipv6 on`) |
 | Only one API host | add `--es filter "'host api.example.com'"` |
 | Game UDP only | add `--es filter "'udp and not port 53 and not port 443'"` |
 
@@ -116,6 +117,8 @@ adb shell am broadcast -n $C/.ControlReceiver -a set --es filter "'udp and not p
   scenario, `config` still shows your own settings; the step's preset is what is applied.
 - `status` has `"capture"`: `null`, or `{"file","packets","bytes"}` while recording.
 - `steps` accepts preset keys and saved profile names (`<name>:<seconds>`, decimals allowed) and `cut`.
+- `scenario=` also takes the name of a scenario the user saved in the app.
+- `ipv6=off` (config `"ipv4Only":true`) drops IPv6 and answers AAAA empty; presets keep it, like the filter.
 
 ## 6. Gotchas
 

@@ -149,7 +149,8 @@ private fun NetworkRow(cfg: ClumsyConfig, onOpen: () -> Unit) {
                 val name = preset?.name ?: mine?.name ?: "Custom"
                 Text(name, color = if ((preset != null && preset.key != "off") || mine != null) Hw.Accent else Hw.Text,
                     fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(preset?.summary ?: if (mine != null) "saved profile" else "set by the functions below",
+                val detail = preset?.summary ?: if (mine != null) "saved profile" else "set by the functions below"
+                Text(if (cfg.ipv4Only) "IPv4 only · $detail" else detail,
                     style = Hw.Label.copy(fontFamily = Hw.Mono), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }

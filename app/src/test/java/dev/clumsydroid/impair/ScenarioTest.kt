@@ -2,6 +2,7 @@ package dev.clumsydroid.impair
 
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -12,6 +13,7 @@ class ScenarioTest {
     fun tearDown() {
         ScenarioRunner.cancel()
         SavedProfiles.set(emptyList())
+        SavedScenarios.set(emptyList())
         Impairer.config = ClumsyConfig()
     }
 
@@ -115,5 +117,54 @@ class ScenarioTest {
         assertEquals(24L + 16 + 40 + 16 + 60, f.length())
         assertEquals(listOf(f), Capture.list(dir))
         dir.deleteRecursively()
+    }
+
+    @Test
+    fun savedScenariosParseFindAndRoundTrip() {
+        SavedProfiles.put("Kantor", ClumsyConfig().copy(lagMs = 40))
+        assertNull(SavedScenarios.putText(" Commute = 4G:10, cut, kantor:2.5 , offline:1 "))
+        val sc = Scenarios.find("commute")!!
+        assertEquals("Commute", sc.name)
+        assertEquals(listOf(Step.Network("4g", 10_000), Step.Cut, Step.Network("kantor", 2_500), Step.Network("offline", 1_000)), sc.steps)
+        assertEquals("4g:10,cut,kantor:2.5,offline:1", SavedScenarios.byName("COMMUTE")!!.steps)
+        assertEquals("Elevator ride", Scenarios.find("elevator")!!.name) // built-ins first
+
+        assertNull(SavedScenarios.putText("commute = 3g:5")) // same name: replaced
+        assertEquals(1, SavedScenarios.list.value.size)
+        for (bad in listOf("no equals sign", "= 4g:5", "elevator = 4g:5", "a,b = 4g:5", "x = 9g:5", "x = 4g:0", "x = "))
+            assertNotNull(bad, SavedScenarios.putText(bad))
+
+        val back = SavedScenarios.fromJson(SavedScenarios.toJson())
+        assertEquals(SavedScenarios.list.value.map { it.name to it.steps }, back.map { it.name to it.steps })
+
+        // a step whose saved profile was deleted: the scenario can no longer run
+        SavedScenarios.put("Lost", "ghost:5")
+        assertNull(Scenarios.find("lost"))
+    }
+
+    @Test
+    fun ipv4OnlyIsKeptByPresetsAndSetOverAdb() {
+        val r = ControlArgs.apply(ClumsyConfig(), mapOf("ipv6" to "off", "profile" to "3g"))
+        assertTrue(r.errors.toString(), r.errors.isEmpty())
+        assertTrue(r.config.ipv4Only)
+        assertEquals("3g", NetProfiles.match(r.config)?.key) // presets ignore it, like the filter
+        assertTrue(ClumsyConfig.fromJson(r.config.toJson()).ipv4Only)
+        assertFalse(ClumsyConfig.fromJson("""{"lagMs":5}""").ipv4Only)
+        assertFalse(ControlArgs.apply(r.config, mapOf("ipv6" to "on")).config.ipv4Only)
+        assertEquals(1, ControlArgs.apply(r.config, mapOf("ipv6" to "maybe")).errors.size)
+    }
+
+    @Test
+    fun restartingKeepsTheNewScenarioAndShowsItAtOnce() {
+        ScenarioRunner.start("First", listOf(Step.Network("2g", 60_000)))
+        assertEquals("First", ScenarioRunner.state.value?.name) // set before start returns
+        assertEquals("2g", NetProfiles.match(Impairer.effective)?.key)
+        ScenarioRunner.start("Second", listOf(Step.Network("3g", 60_000)))
+        assertEquals("Second", ScenarioRunner.state.value?.name)
+        Thread.sleep(300) // the first run's cleanup has had time to run
+        assertEquals("Second", ScenarioRunner.state.value?.name)
+        assertEquals("3g", NetProfiles.match(Impairer.effective)?.key)
+        ScenarioRunner.cancel()
+        assertNull(Impairer.override)
     }
 }

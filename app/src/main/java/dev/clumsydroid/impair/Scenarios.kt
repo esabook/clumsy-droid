@@ -1,6 +1,11 @@
 package dev.clumsydroid.impair
 
+import org.json.JSONObject
+
+import org.json.JSONArray
+
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -57,6 +62,11 @@ object Scenarios {
 
     fun byKey(key: String): Scenario? = all.firstOrNull { it.key == key.trim().lowercase() }
 
+    /** A built-in scenario by key, else one the user saved, by name (any case). */
+    fun find(name: String): Scenario? = byKey(name) ?: SavedScenarios.byName(name)?.let { sv ->
+        parseSteps(sv.steps) { }?.let { Scenario(sv.name, sv.name, it) }
+    }
+
     /**
      * Parses ad-hoc steps from adb, e.g. `4g:10,offline:5,cut,3g:7.5` (preset or saved profile
      * name, then seconds). Returns null with [error] set when something is wrong.
@@ -86,6 +96,84 @@ object Scenarios {
             ?: base
 }
 
+/**
+ * Scenarios the user saved: a name and steps in the same text form as adb's `steps=`, kept as
+ * text so a step naming a saved profile follows that profile. Persisted by Settings.
+ */
+object SavedScenarios {
+    class Saved(val name: String, val steps: String)
+
+    private val _list = MutableStateFlow<List<Saved>>(emptyList())
+    val list: StateFlow<List<Saved>> = _list
+
+    fun byName(name: String): Saved? = _list.value.firstOrNull { it.name.equals(name.trim(), ignoreCase = true) }
+
+    /** Why [name] cannot be used, or null. */
+    fun badName(name: String): String? = when {
+        name.isBlank() -> "give it a name"
+        name.length > 40 -> "40 characters at most"
+        Scenarios.byKey(name) != null || name.any { it in ",:=" } -> "pick another name"
+        else -> null
+    }
+
+    /**
+     * Parses `name = 4g:10, offline:5, cut` and saves it, replacing one of the same name.
+     * Returns an error message, or null when it was saved.
+     */
+    fun putText(text: String): String? {
+        val name = text.substringBefore('=', "").trim()
+        val steps = text.substringAfter('=', "").trim()
+        if (!text.contains('=')) return "write it as: name = 4g:10, offline:5, cut"
+        badName(name)?.let { return it }
+        var err: String? = null
+        val parsed = Scenarios.parseSteps(steps) { err = it } ?: return err
+        put(name, parsed.joinToString(",") { it.text() })
+        return null
+    }
+
+    fun put(name: String, steps: String): List<Saved> {
+        val n = name.trim()
+        _list.value = _list.value.filterNot { it.name.equals(n, ignoreCase = true) } + Saved(n, steps)
+        return _list.value
+    }
+
+    fun remove(name: String): List<Saved> {
+        _list.value = _list.value.filterNot { it.name == name }
+        return _list.value
+    }
+
+    fun set(list: List<Saved>) {
+        _list.value = list
+    }
+
+    fun merge(current: List<Saved>, incoming: List<Saved>): List<Saved> {
+        var list = current
+        for (s in incoming) list = list.filterNot { it.name.equals(s.name, ignoreCase = true) } + s
+        return list
+    }
+
+    fun toJson(list: List<Saved> = _list.value): JSONArray = JSONArray().apply {
+        list.forEach { put(JSONObject().put("name", it.name).put("steps", it.steps)) }
+    }
+
+    fun fromJson(a: JSONArray?): List<Saved> = buildList {
+        if (a == null) return@buildList
+        for (i in 0 until a.length()) {
+            val o = a.optJSONObject(i) ?: continue
+            val name = o.optString("name").trim()
+            val steps = o.optString("steps").trim()
+            if (badName(name) != null || steps.isEmpty()) continue
+            add(Saved(name, steps))
+        }
+    }.distinctBy { it.name.lowercase() }
+}
+
+/** A step in the text form [Scenarios.parseSteps] reads. */
+fun Step.text(): String = when (this) {
+    is Step.Network -> profile + ":" + if (ms % 1000 == 0L) "${ms / 1000}" else "%.1f".format(java.util.Locale.ROOT, ms / 1000.0)
+    Step.Cut -> "cut"
+}
+
 /** Runs one scenario at a time. */
 object ScenarioRunner {
     class State(
@@ -107,30 +195,42 @@ object ScenarioRunner {
     @Volatile
     var onCut: () -> Unit = {}
 
+    /** Bumped by every start and cancel, so a cancelled run never clears its successor's state. */
+    private var generation = 0L
+
+    /**
+     * Starts [steps], replacing any running scenario. The first step is applied before this
+     * returns, so a status read right after already shows it.
+     */
     @Synchronized
     fun start(name: String, steps: List<Step>) {
         job?.cancel()
-        job = scope.launch {
+        val gen = ++generation
+        job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 for ((i, step) in steps.withIndex()) {
-                    _state.value = State(name, i, steps.size, step.label(), System.currentTimeMillis() + step.ms)
-                    when (step) {
-                        Step.Cut -> onCut()
-                        is Step.Network -> {
-                            Impairer.override = Scenarios.configFor(step, Impairer.config)
-                            delay(step.ms)
-                        }
+                    synchronized(this@ScenarioRunner) {
+                        if (gen != generation) return@launch
+                        _state.value = State(name, i, steps.size, step.label(), System.currentTimeMillis() + step.ms)
+                        if (step is Step.Network) Impairer.override = Scenarios.configFor(step, Impairer.config)
                     }
+                    if (step == Step.Cut) onCut()
+                    delay(step.ms)
                 }
             } finally {
-                Impairer.override = null
-                _state.value = null
+                synchronized(this@ScenarioRunner) {
+                    if (gen == generation) {
+                        Impairer.override = null
+                        _state.value = null
+                    }
+                }
             }
         }
     }
 
     @Synchronized
     fun cancel() {
+        generation++
         job?.cancel()
         job = null
         Impairer.override = null
