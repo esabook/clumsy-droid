@@ -3,10 +3,13 @@ package dev.clumsydroid
 import android.content.Context
 import dev.clumsydroid.impair.ClumsyConfig
 import dev.clumsydroid.impair.Impairer
+import dev.clumsydroid.impair.SavedProfiles
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
-/** Persisted settings: the impairment config and the target app (null = all apps). */
+/** Persisted settings: the impairment config, the target app (null = all apps) and saved profiles. */
 object Settings {
     private const val FILE = "clumsy"
     private var loaded = false
@@ -22,6 +25,62 @@ object Settings {
         loaded = true
         Impairer.config = ClumsyConfig.fromJson(prefs(c).getString("config", null))
         _target.value = prefs(c).getString("target", null)
+        SavedProfiles.set(SavedProfiles.fromJson(
+            prefs(c).getString("profiles", null)?.let { runCatching { JSONArray(it) }.getOrNull() }))
+    }
+
+    fun saveProfile(c: Context, name: String, cfg: ClumsyConfig) = storeProfiles(c, SavedProfiles.put(name, cfg))
+
+    fun deleteProfile(c: Context, name: String) = storeProfiles(c, SavedProfiles.remove(name))
+
+    private fun storeProfiles(c: Context, list: List<SavedProfiles.Saved>) {
+        prefs(c).edit().putString("profiles", SavedProfiles.toJson(list).toString()).apply()
+    }
+
+    /** Everything a teammate needs to reproduce this setup on another device. */
+    fun exportSetup(): String = JSONObject()
+        .put("app", "clumsy")
+        .put("version", 1)
+        .put("target", _target.value ?: "all")
+        .put("config", JSONObject(Impairer.config.toJson()))
+        .put("profiles", SavedProfiles.toJson())
+        .toString(2)
+
+    /** A parsed setup file. [target] is null when the file names none (keep the current one). */
+    class Setup(val config: ClumsyConfig?, val target: String?, val hasTarget: Boolean, val profiles: List<SavedProfiles.Saved>)
+
+    /** Reads a file written by [exportSetup]; returns the setup or an error message. */
+    fun parseSetup(text: String): Pair<Setup?, String?> {
+        val o = try { JSONObject(text) } catch (_: Exception) { return null to "not a Clumsy setup file" }
+        if (o.optString("app") != "clumsy") return null to "not a Clumsy setup file"
+        val target = o.optString("target").takeUnless { it.isBlank() || it == "all" }
+        return Setup(
+            o.optJSONObject("config")?.let { ClumsyConfig.fromJson(it.toString()) },
+            target, o.has("target"),
+            SavedProfiles.fromJson(o.optJSONArray("profiles")),
+        ) to null
+    }
+
+    /** [incoming] added to [current]; same name (any case) is replaced. */
+    fun mergeProfiles(current: List<SavedProfiles.Saved>, incoming: List<SavedProfiles.Saved>): List<SavedProfiles.Saved> {
+        var list = current
+        for (p in incoming) list = list.filterNot { it.name.equals(p.name, ignoreCase = true) } + p
+        return list
+    }
+
+    /**
+     * Replaces the config and target with the file's, and adds its saved profiles (replacing
+     * those with the same name). Returns an error message, or null when it worked.
+     */
+    fun importSetup(c: Context, text: String): String? {
+        val (setup, err) = parseSetup(text)
+        if (setup == null) return err
+        setup.config?.let { setConfig(c, it) }
+        if (setup.hasTarget) setTarget(c, setup.target)
+        val list = mergeProfiles(SavedProfiles.list.value, setup.profiles)
+        SavedProfiles.set(list)
+        storeProfiles(c, list)
+        return null
     }
 
     fun setConfig(c: Context, cfg: ClumsyConfig) {

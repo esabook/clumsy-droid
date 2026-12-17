@@ -37,9 +37,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import dev.clumsydroid.impair.FilterPresets
+import dev.clumsydroid.impair.Capture
 import dev.clumsydroid.impair.NetProfiles
-import dev.clumsydroid.impair.Hosts
+import dev.clumsydroid.impair.SavedProfiles
+import dev.clumsydroid.impair.ScenarioRunner
+import androidx.compose.runtime.collectAsState
 import dev.clumsydroid.impair.Fn
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.Text
@@ -78,12 +80,13 @@ fun rememberCounters(running: Boolean): Pair<SnapshotStateList<Long>, Pair<Long,
 
 /**
  * The filter expression (see Filter): blank is all of the target's traffic. A bad expression
- * is not applied; the reason shows underneath until the next edit.
+ * is not applied; the reason shows underneath until the next edit. The key on the right opens
+ * the presets page (FilterPage).
  */
 @Composable
-fun FilterField(cfg: ClumsyConfig, update: (ClumsyConfig) -> Unit, label: String? = "Filter") {
+fun FilterField(cfg: ClumsyConfig, update: (ClumsyConfig) -> Unit, onPresets: () -> Unit, label: String? = "Filter") {
     var error by remember { mutableStateOf<String?>(null) }
-    var presets by remember { mutableStateOf(false) }
+    LaunchedEffect(cfg.filter) { error = null }
     Column {
         if (label != null) {
             Text(label.uppercase(), style = Hw.Label)
@@ -95,74 +98,20 @@ fun FilterField(cfg: ClumsyConfig, update: (ClumsyConfig) -> Unit, label: String
                 if (error == null) update(cfg.copy(filter = Filter.normalize(t)))
                 error == null
             }, Modifier.weight(1f), text = true, placeholder = "all traffic · e.g. udp port 7777, host api.example.com")
-            IconKey(HwIcon.LIST, "Filter presets", presets, { presets = !presets })
+            IconKey(HwIcon.LIST, "Filter presets", false, onPresets)
         }
         error?.let {
             Spacer(Modifier.height(3.dp))
             Text(it, color = Hw.Danger, fontSize = 10.sp, fontFamily = Hw.Mono)
         }
-        if (presets) {
-            Spacer(Modifier.height(6.dp))
-            PresetList(cfg.filter) { f ->
-                error = null
-                presets = false
-                update(cfg.copy(filter = f))
-            }
-        }
     }
 }
 
-/** Ready-made filters, then hosts the target has just talked to (DNS and TLS SNI). */
+/** The network row, then all eight functions in clumsy's order, separated by dividers. */
 @Composable
-private fun PresetList(current: String, pick: (String) -> Unit) {
-    val hosts = remember { Hosts.recent() }
-    val shape = RoundedCornerShape(8.dp)
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .heightIn(max = 280.dp)
-            .background(Hw.Field, shape)
-            .border(1.dp, Hw.PanelEdge, shape)
-            .verticalScroll(rememberScrollState())
-            .padding(vertical = 4.dp),
-    ) {
-        for (p in FilterPresets.all) PresetRow(p.name, p.filter.ifEmpty { "(no filter)" }, p.filter == current) { pick(p.filter) }
-        Text(
-            if (hosts.isEmpty()) "SEEN HOSTS · none yet: use the app while running" else "SEEN HOSTS",
-            style = Hw.Label,
-            modifier = Modifier.padding(start = 10.dp, top = 10.dp, bottom = 4.dp),
-        )
-        for (h in hosts) {
-            val f = "host $h"
-            PresetRow(h, f, f == current) { pick(f) }
-        }
-    }
-}
-
-@Composable
-private fun PresetRow(name: String, expr: String, selected: Boolean, onClick: () -> Unit) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(name, color = if (selected) Hw.Accent else Hw.Text, fontSize = 12.sp,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium, maxLines = 1,
-                overflow = TextOverflow.Ellipsis)
-            Text(expr, style = Hw.Label.copy(fontFamily = Hw.Mono), maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        if (selected) Led(true, size = 6.dp)
-    }
-}
-
-/** A network profile row, then all eight functions in clumsy's order, separated by dividers. */
-@Composable
-fun FunctionRack(cfg: ClumsyConfig, hits: List<Long>, update: (ClumsyConfig) -> Unit, gap: Int = 10) {
+fun FunctionRack(cfg: ClumsyConfig, hits: List<Long>, update: (ClumsyConfig) -> Unit, onNetwork: () -> Unit, gap: Int = 10) {
     Column {
-        NetworkRow(cfg, update)
+        NetworkRow(cfg, onNetwork)
         for (fn in Fn.entries) {
             HorizontalDivider(color = Hw.Divider, thickness = 1.dp, modifier = Modifier.padding(vertical = gap.dp))
             FunctionRow(fn, cfg, hits[fn.ordinal], update, Modifier)
@@ -171,49 +120,81 @@ fun FunctionRack(cfg: ClumsyConfig, hits: List<Long>, update: (ClumsyConfig) -> 
 }
 
 /**
- * Ready-made network conditions (NetProfiles). Picking one fills in Lag, Drop and Bandwidth below;
- * editing any of those afterwards makes it "Custom".
+ * What the network currently is: a running scenario (with its countdown), a preset or saved
+ * profile, or "Custom". Tapping it opens NetworkPage.
  */
 @Composable
-private fun NetworkRow(cfg: ClumsyConfig, update: (ClumsyConfig) -> Unit) {
-    var open by remember { mutableStateOf(false) }
-    val current = NetProfiles.match(cfg)
+private fun NetworkRow(cfg: ClumsyConfig, onOpen: () -> Unit) {
+    val scenario by ScenarioRunner.state.collectAsState()
+    val saved by SavedProfiles.list.collectAsState()
+    val preset = NetProfiles.match(cfg)
+    val mine = if (preset == null) saved.firstOrNull { it.matches(cfg) } else null
     val shape = RoundedCornerShape(8.dp)
-    Column {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("NETWORK", style = Hw.Label, modifier = Modifier.width(112.dp))
-            Column(
-                Modifier
-                    .weight(1f)
-                    .background(Hw.Field, shape)
-                    .clickable { open = !open }
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
-            ) {
-                Text(current?.name ?: "Custom", color = if (current != null && current.key != "off") Hw.Accent else Hw.Text,
-                    fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(current?.summary ?: "set by the functions below", style = Hw.Label.copy(fontFamily = Hw.Mono),
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("NETWORK", style = Hw.Label, modifier = Modifier.width(112.dp))
+        Column(
+            Modifier
+                .weight(1f)
+                .background(Hw.Field, shape)
+                .clickable(onClick = onOpen)
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+        ) {
+            val s = scenario
+            if (s != null) {
+                Text("▶ ${s.name}", color = Hw.Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            IconKey(HwIcon.LIST, "Network presets", open, { open = !open })
-        }
-        if (open) {
-            Spacer(Modifier.height(6.dp))
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 300.dp)
-                    .background(Hw.Field, shape)
-                    .border(1.dp, Hw.PanelEdge, shape)
-                    .verticalScroll(rememberScrollState())
-                    .padding(vertical = 4.dp),
-            ) {
-                for (p in NetProfiles.all) PresetRow(p.name, p.summary, p === current) {
-                    open = false
-                    update(p.apply(cfg))
-                }
+                Text("${s.index + 1}/${s.total} · ${s.step} · ${countdown(s.stepEndsAt)}",
+                    style = Hw.Label.copy(fontFamily = Hw.Mono), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            } else {
+                val name = preset?.name ?: mine?.name ?: "Custom"
+                Text(name, color = if ((preset != null && preset.key != "off") || mine != null) Hw.Accent else Hw.Text,
+                    fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(preset?.summary ?: if (mine != null) "saved profile" else "set by the functions below",
+                    style = Hw.Label.copy(fontFamily = Hw.Mono), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
+        IconKey(HwIcon.LIST, "Network presets, events and scenarios", scenario != null, onOpen)
     }
+}
+
+/** "12s left", refreshed while shown. */
+@Composable
+fun countdown(endsAt: Long): String {
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(endsAt) {
+        while (true) { now = System.currentTimeMillis(); delay(250) }
+    }
+    val s = ((endsAt - now).coerceAtLeast(0) + 999) / 1000
+    return "${s}s left"
+}
+
+/** Packet capture: a record key and the captures page (CapturesPage). */
+@Composable
+fun CaptureRow(running: Boolean, onOpen: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val rec by Capture.state.collectAsState()
+    val r = rec
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("CAPTURE", style = Hw.Label, modifier = Modifier.width(112.dp))
+        Text(
+            when {
+                r != null -> "● REC ${formatSize(r.bytes)} · ${r.packets} pkts"
+                running -> "not recording"
+                else -> "start the VPN to record"
+            },
+            color = if (r != null) Hw.Danger else Hw.TextDim, fontSize = 11.sp, fontFamily = Hw.Mono,
+            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+        )
+        IconKey(if (r != null) HwIcon.STOP else HwIcon.REC, if (r != null) "Stop recording" else "Record a pcap",
+            r != null, { if (r != null) Capture.stop() else if (running) Capture.start(context.filesDir) })
+        IconKey(HwIcon.LIST, "Saved captures", false, onOpen)
+    }
+}
+
+fun formatSize(b: Long): String = when {
+    b >= 1024 * 1024 -> "%.1f MB".format(b / 1048576.0)
+    b >= 1024 -> "${b / 1024} KB"
+    else -> "$b B"
 }
 
 /** Name key, IN / OUT keys, values; throttle and tamper add one option key underneath. */

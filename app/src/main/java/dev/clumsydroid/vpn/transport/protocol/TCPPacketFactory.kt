@@ -45,6 +45,25 @@ object TCPPacketFactory {
         )
     }
 
+    /** An RST|ACK to the client of a session, at the given sequence and acknowledgement numbers. */
+    fun createRstTo(ipHeader: IP4Header, tcpHeader: TCPHeader, seq: Long, ack: Long): ByteArray {
+        val ip = ipHeader.copy()
+        val tcp = tcpHeader.copy()
+        tcp.sequenceNumber = seq
+        tcp.ackNumber = ack
+        flipIp(ip, tcp)
+        ip.identification = 0
+        tcp.flags = 0
+        tcp.isNS = false
+        tcp.setIsRST(true)
+        tcp.setIsACK(true)
+        tcp.dataOffset = 5
+        tcp.options = null
+        tcp.windowSize = 0
+        ip.totalLength = ip.getIPHeaderLength() + tcp.getTCPHeaderLength()
+        return createPacketData(ip, tcp, null)
+    }
+
     /**
      * 创建带有RST标志的数据包，以便在需要重置时发送到客户端。
      */

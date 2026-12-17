@@ -210,7 +210,7 @@ fun HwKey(
     }
 }
 
-enum class HwIcon { PAUSE, PLAY, STOP, CLOSE, LIST, HELP }
+enum class HwIcon { PAUSE, PLAY, STOP, CLOSE, LIST, HELP, REC }
 
 /** Small glyphs drawn on canvas, so no icon library is needed. */
 @Composable
@@ -229,6 +229,7 @@ fun HwGlyph(icon: HwIcon, color: Color, size: Dp = 12.dp) {
             }, color)
             HwIcon.STOP -> drawRoundRect(color, Offset(w * 0.08f, h * 0.08f), Size(w * 0.84f, h * 0.84f),
                 CornerRadius(w * 0.12f))
+            HwIcon.REC -> drawCircle(color, w * 0.42f, Offset(w / 2, h / 2))
             HwIcon.HELP -> {
                 val r = w * 0.27f
                 drawArc(color, 180f, 270f, false, Offset(w * 0.5f - r, h * 0.04f), Size(r * 2, r * 2),

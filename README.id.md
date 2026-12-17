@@ -24,6 +24,9 @@ untuk menguji aplikasi di koneksi yang jelek.
 - Aplikasi yang diuji tetap berjalan saat Clumsy di-start, di-pause, atau di-stop kapan saja.
 - Kendali interaktif atas seberapa buruk jaringannya, dengan LED yang berkedip setiap kali ada
   paket yang terkena, langsung dari panel melayang di atas aplikasi yang diuji.
+- Preset jaringan (2G sampai 5G, Wi-Fi lemah, satelit, offline), profil tersimpan, dan skenario
+  berjalan seperti naik lift atau pindah dari Wi-Fi ke seluler.
+- Rekam paket ke `.pcap` untuk Wireshark.
 - Bisa dikendalikan lewat `adb` untuk skrip dan AI agent.
 
 ## Beraksi
@@ -153,6 +156,31 @@ pengukuran jaringan sungguhan. RTT dan jitter dihitung pulang-pergi (tiap arah m
 *Offline* membuat jaringan tetap "terhubung" tetapi tidak ada yang lewat, sehingga request
 timeout alih-alih langsung gagal.
 
+**Profil tersimpan, event, dan skenario**
+
+Halaman **NETWORK** (tombol di ujung baris NETWORK) juga berisi:
+
+- **Saved**: ketik nama di *save current settings as…* untuk menyimpan saklar dan nilai semua
+  fungsi (tanpa filter). Ketuk profil untuk menerapkannya; ✕ (ketuk dua kali) menghapusnya.
+- **Events**, sekali jalan selama VPN aktif: *Offline for 10 s*, *2G for 60 s*, *Cut all
+  connections* (semua koneksi terbuka di-reset TCP dan socket UDP dibuka ulang, seperti saat ponsel
+  pindah jaringan).
+- **Scenarios** berganti preset seiring waktu: *Elevator ride* (4G 20s → Offline 15s → 4G 20s),
+  *Train through a tunnel* (4G → 2G → Offline → 3G), *Flaky Wi-Fi*, *Wi-Fi to mobile handover*
+  (Wi-Fi lemah → putus semua koneksi → 4G). Baris NETWORK menampilkan langkah yang sedang berjalan
+  dan hitung mundurnya; CANCEL menghentikannya. Pengaturan Anda sendiri tidak diubah dan berlaku lagi
+  setelah selesai.
+- **Setup**: EXPORT menulis pengaturan, aplikasi target, dan profil tersimpan ke satu file JSON;
+  IMPORT membacanya kembali (pengaturan dan target diganti, profil ditambahkan).
+
+**Rekam paket (PCAP)**
+
+Baris **CAPTURE** merekam paket aplikasi target ke file `.pcap` (raw IP, bisa dibuka di
+Wireshark): ● mulai, ■ berhenti, dan tombol daftar membuka rekaman tersimpan. Ketuk rekaman untuk
+SHARE atau DELETE (ketuk dua kali). Paket keluar direkam seperti yang dikirim aplikasi, paket masuk
+seperti yang diterima aplikasi, jadi rekaman menunjukkan jaringan yang dialami aplikasi; maksimal
+100 MB per file.
+
 **Indikator**
 
 - Header: LED hijau berarti VPN aktif dan fungsi sedang bekerja. Angka `IN`/`OUT` adalah jumlah
@@ -252,6 +280,12 @@ adb shell am start -n dev.clumsydroid/.ControlActivity -a stop
 adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a set --es drop 5 --es drop_dir in --es lag off
 adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a status
 adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a pause    # atau: resume
+
+# Event dan skenario (VPN harus aktif); status menampilkan yang berjalan di "scenario"
+adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a scenario --es scenario elevator
+adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a scenario --es steps "4g:10,offline:5,cut,3g:20"
+adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a cancel
+adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a cut      # reset semua koneksi terbuka sekarang
 ```
 
 Balasan ada di `data=` sebagai JSON: `{"ok":true,"action":...,"status":{...}}` atau
@@ -265,7 +299,7 @@ Balasan ada di `data=` sebagai JSON: `{"ok":true,"action":...,"status":{...}}` a
 | `duplicate` | `<jumlah>:<persen>` |
 | `tamper` | `<persen>[:nochecksum]` |
 | `bandwidth` | `<KB/s>[:<KB/s unggah>]` (satu nilai = keduanya) |
-| `profile` | key [preset jaringan](#pemakaian-layar): `3g`, `4g`, `offline`, ... (diterapkan sebelum key lain) |
+| `profile` | key [preset jaringan](#pemakaian-layar) (`3g`, `4g`, `offline`, ...) atau nama profil tersimpan (diterapkan sebelum key lain) |
 | `<fungsi>_dir` | `in` / `out` / `both` |
 | `off` | `lag,drop,...` atau `all` |
 | `clear` | `true` = mulai dari default |
@@ -280,6 +314,9 @@ perangkat:
 ```sh
 adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a set --es filter "'udp port 7777'"
 ```
+
+Key skenario: `offline-10s`, `2g-60s`, `cut`, `elevator`, `tunnel`, `flaky-wifi`, `handover`. `steps`
+berisi `<preset atau profil tersimpan>:<detik>` dan `cut`, dipisah koma.
 
 **Paralel:** Android hanya mengizinkan satu VPN aktif per perangkat, jadi konfigurasi bersifat global.
 Untuk beberapa agent sekaligus, beri setiap agent emulator/perangkat sendiri (`adb -s <serial>`).

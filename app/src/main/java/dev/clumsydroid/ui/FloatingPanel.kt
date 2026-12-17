@@ -159,6 +159,8 @@ private fun PanelContent(
     val (hits, packets) = rememberCounters(true)
     val shape = RoundedCornerShape(16.dp)
     var armed by remember { mutableStateOf<String?>(null) }
+    var page by remember { mutableStateOf(Page.MAIN) }
+    val running by dev.clumsydroid.ClumsyVpnService.running.collectAsState()
     Column(
         Modifier
             .padding(horizontal = 8.dp, vertical = 28.dp)
@@ -187,10 +189,19 @@ private fun PanelContent(
             ConfirmKey(HwIcon.STOP, "STOP VPN", armed == "stop", arm("stop"), onStop, danger = true)
             ConfirmKey(HwIcon.CLOSE, "DISMISS", armed == "close", arm("close"), onClose)
         }
-        FilterField(cfg, onConfig, label = null)
-        HorizontalDivider(color = Hw.Divider, thickness = 1.dp)
-        Column(Modifier.fillMaxWidth().heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
-            FunctionRack(cfg, hits, onConfig, gap = 7)
+        val back = { page = Page.MAIN }
+        when (page) {
+            Page.FILTER -> FilterPage(cfg.filter, { onConfig(cfg.copy(filter = it)); back() }, back, embedded = true)
+            Page.NETWORK -> NetworkPage(cfg, onConfig, back, embedded = true)
+            Page.CAPTURES -> CapturesPage(back, embedded = true)
+            Page.MAIN, Page.TARGET -> {
+                FilterField(cfg, onConfig, onPresets = { page = Page.FILTER }, label = null)
+                CaptureRow(running) { page = Page.CAPTURES }
+                HorizontalDivider(color = Hw.Divider, thickness = 1.dp)
+                Column(Modifier.fillMaxWidth().heightIn(max = 430.dp).verticalScroll(rememberScrollState())) {
+                    FunctionRack(cfg, hits, onConfig, onNetwork = { page = Page.NETWORK }, gap = 7)
+                }
+            }
         }
     }
 }

@@ -280,6 +280,30 @@ class ConnectionHandler(
         }
     }
 
+    /**
+     * Every session at once: TCP clients get an RST at the sequence they expect next (sent
+     * through the inbound pipeline, so after any data still queued there), the upstream sockets
+     * are aborted, and UDP sockets are closed so the next datagram leaves from a new port.
+     */
+    fun resetAll() {
+        for (session in manager.connections()) {
+            synchronized(session) {
+                val ip = session.lastIpHeader
+                val tcp = session.lastTcpHeader
+                if (session.protocol == Protocol.TCP && ip != null && tcp != null) {
+                    writer.write(TCPPacketFactory.createRstTo(ip, tcp, session.sendNext, session.recSequence))
+                }
+                session.isAbortingConnection = true
+                session.cancelKey()
+                try {
+                    (session.channel as? SocketChannel)?.socket()?.setSoLinger(true, 0)
+                } catch (_: Exception) {
+                }
+                manager.closeConnection(session)
+            }
+        }
+    }
+
     /** Client sent RST: drop the session and reset the upstream socket as well. */
     private fun resetTCPConnection(ip: IP4Header, tcp: TCPHeader) {
         val session = manager.getConnection(

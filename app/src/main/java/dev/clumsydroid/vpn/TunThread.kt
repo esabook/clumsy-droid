@@ -7,6 +7,7 @@ package dev.clumsydroid.vpn
 
 import android.os.ParcelFileDescriptor
 import android.util.Log
+import dev.clumsydroid.impair.Capture
 import dev.clumsydroid.impair.Direction
 import dev.clumsydroid.impair.Pipeline
 import dev.clumsydroid.vpn.socket.ClientPacketWriter
@@ -27,7 +28,7 @@ class TunThread(tun: ParcelFileDescriptor) : Thread("clumsy-tun") {
     private val tunIn = FileInputStream(tun.fileDescriptor).channel
     private val tunOut = FileOutputStream(tun.fileDescriptor)
 
-    private val inbound = Pipeline(Direction.INBOUND, "in") { tunOut.write(it) }
+    private val inbound = Pipeline(Direction.INBOUND, "in") { Capture.record(it); tunOut.write(it) }
     private val writer = ClientPacketWriter(inbound)
     private val nio = SocketNIODataService(writer)
     private val nioThread = Thread(nio, "clumsy-nio")
@@ -43,7 +44,11 @@ class TunThread(tun: ParcelFileDescriptor) : Thread("clumsy-tun") {
             while (running) {
                 buf.clear()
                 val n = tunIn.read(buf)
-                if (n > 0) outbound.submit(buf.array().copyOf(n))
+                if (n > 0) {
+                    val packet = buf.array().copyOf(n)
+                    Capture.record(packet)
+                    outbound.submit(packet)
+                }
             }
         } catch (e: Exception) {
             if (running) Log.e(TAG, "tunnel read failed", e)
@@ -51,6 +56,9 @@ class TunThread(tun: ParcelFileDescriptor) : Thread("clumsy-tun") {
             shutdown()
         }
     }
+
+    /** Resets every open connection, as when the device changes network. */
+    fun cutAll() = handler.resetAll()
 
     fun stopThread() {
         running = false

@@ -24,6 +24,9 @@ test an app on a poor connection.
 - The app under test keeps running while Clumsy is started, paused or stopped at any time.
 - Interactive control over how bad the network gets, with LEDs that flash whenever packets are hit,
   right from a panel floating over the app under test.
+- Network presets (2G to 5G, weak Wi-Fi, satellite, offline), saved profiles, and timed scenarios
+  such as an elevator ride or a Wi-Fi to mobile handover.
+- Packet capture to `.pcap` for Wireshark.
 - Scriptable over `adb`, for test scripts and AI agents.
 
 ## In action
@@ -154,6 +157,29 @@ measurements of a real network. RTT and jitter are per round trip (each directio
 *Offline* keeps the network "connected" but lets nothing through, so requests time out instead of
 failing at once.
 
+**Saved profiles, events and scenarios**
+
+The **NETWORK** page (the key at the end of the NETWORK row) also has:
+
+- **Saved**: type a name under *save current settings as…* to keep every function's switches and
+  values (without the filter). Tap a saved profile to apply it; ✕ (tapped twice) deletes it.
+- **Events**, one-shot while the VPN runs: *Offline for 10 s*, *2G for 60 s*, *Cut all connections*
+  (every open connection gets a TCP reset and UDP sockets are reopened, as when the phone changes
+  network).
+- **Scenarios** step through presets over time: *Elevator ride* (4G 20s → Offline 15s → 4G 20s),
+  *Train through a tunnel* (4G → 2G → Offline → 3G), *Flaky Wi-Fi*, *Wi-Fi to mobile handover*
+  (weak Wi-Fi → cut connections → 4G). The NETWORK row shows the running step and a countdown;
+  CANCEL stops it. Your own settings are never changed and apply again when it ends.
+- **Setup**: EXPORT writes the settings, target app and saved profiles to one JSON file; IMPORT
+  reads one back (it replaces the settings and target, and adds the profiles).
+
+**Packet capture**
+
+The **CAPTURE** row records the target app's packets to a `.pcap` file (raw IP, opens in
+Wireshark): ● starts, ■ stops, and the list key opens the saved captures. Tap a capture for SHARE
+or DELETE (tapped twice). Outgoing packets are recorded as the app sent them and incoming ones as it
+received them, so a capture shows the network the app experienced; up to 100 MB per file.
+
 **Indicators**
 
 - Header: a green LED means the VPN is on and the functions are working. `IN`/`OUT` count the
@@ -251,6 +277,12 @@ adb shell am start -n dev.clumsydroid/.ControlActivity -a stop
 adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a set --es drop 5 --es drop_dir in --es lag off
 adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a status
 adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a pause    # or: resume
+
+# Events and scenarios (VPN running); status shows the running one under "scenario"
+adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a scenario --es scenario elevator
+adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a scenario --es steps "4g:10,offline:5,cut,3g:20"
+adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a cancel
+adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a cut      # reset every open connection now
 ```
 
 The reply is JSON on the `data=` line: `{"ok":true,"action":...,"status":{...}}` or
@@ -264,7 +296,7 @@ The reply is JSON on the `data=` line: `{"ok":true,"action":...,"status":{...}}`
 | `duplicate` | `<count>:<percent>` |
 | `tamper` | `<percent>[:nochecksum]` |
 | `bandwidth` | `<KB/s>[:<upload KB/s>]` (one value = both) |
-| `profile` | a [network preset](#using-the-app) key: `3g`, `4g`, `offline`, ... (applied before the other keys) |
+| `profile` | a [network preset](#using-the-app) key (`3g`, `4g`, `offline`, ...) or a saved profile name (applied before the other keys) |
 | `<function>_dir` | `in` / `out` / `both` |
 | `off` | `lag,drop,...` or `all` |
 | `clear` | `true` = start from defaults |
@@ -279,6 +311,9 @@ device:
 ```sh
 adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a set --es filter "'udp port 7777'"
 ```
+
+Scenario keys: `offline-10s`, `2g-60s`, `cut`, `elevator`, `tunnel`, `flaky-wifi`, `handover`. `steps`
+takes `<preset or saved profile>:<seconds>` and `cut`, separated by commas.
 
 **In parallel:** Android allows only one active VPN per device, so the config is global. For
 several agents at once, give each its own emulator or device (`adb -s <serial>`).

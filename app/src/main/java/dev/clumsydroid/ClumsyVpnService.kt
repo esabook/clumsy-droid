@@ -8,7 +8,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.provider.Settings as SystemSettings
+import dev.clumsydroid.impair.Capture
 import dev.clumsydroid.impair.Fn
+import dev.clumsydroid.impair.ScenarioRunner
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import dev.clumsydroid.ui.FloatingPanel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -58,6 +62,12 @@ class ClumsyVpnService : VpnService(), ProtectSocket {
 
         private val _running = MutableStateFlow(false)
         val running: StateFlow<Boolean> = _running
+
+        @Volatile
+        private var tunnel: TunThread? = null
+
+        /** Resets every open connection of the target app, as when the device changes network. */
+        fun cutAll(): Boolean = tunnel?.let { it.cutAll(); true } ?: false
 
         /** [targetPackage] null means every app except clumsy-droid. Call after VpnService.prepare(). */
         fun start(context: Context, targetPackage: String?) {
@@ -153,6 +163,8 @@ class ClumsyVpnService : VpnService(), ProtectSocket {
         Impairer.resetCounters()
         dev.clumsydroid.impair.Hosts.clear()
         thread = TunThread(fd).also { it.start() }
+        tunnel = thread
+        ScenarioRunner.onCut = { cutAll() }
         Impairer.paused = false
         _running.value = true
         goForeground()
@@ -170,7 +182,7 @@ class ClumsyVpnService : VpnService(), ProtectSocket {
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL, "Running status", NotificationManager.IMPORTANCE_LOW).apply {
-                description = "Shown while clumsy-droid is impairing traffic; quick pause and stop."
+                description = "Shown while Clumsy is impairing traffic; quick pause and stop."
                 setShowBadge(false)
             })
         val n = buildNotification()
@@ -182,7 +194,8 @@ class ClumsyVpnService : VpnService(), ProtectSocket {
         // Keep the notification in step with the functions, pause and target, whoever changes them.
         statusJob?.cancel()
         statusJob = scope.launch {
-            combine(Impairer.configFlow, Impairer.pausedFlow, Settings.target) { _, _, _ -> }
+            combine(Impairer.configFlow, Impairer.pausedFlow, Settings.target, ScenarioRunner.state,
+                Capture.state.map { it?.file }.distinctUntilChanged()) { _, _, _, _, _ -> }
                 .collect {
                     if (_running.value) notifyStatus()
                     PanelTileService.refresh(this@ClumsyVpnService)
@@ -214,6 +227,8 @@ class ClumsyVpnService : VpnService(), ProtectSocket {
             dev.clumsydroid.impair.NetProfiles.match(cfg)?.takeIf { it.key != "off" }?.let { "${it.name} · $fns" } ?: fns
         }
         val scope = if (cfg.filter.isEmpty()) "" else "\nFilter: ${cfg.filter}"
+        val scenario = ScenarioRunner.state.value
+        val rec = if (Capture.state.value != null) " · ● REC" else ""
 
         fun service(action: String, code: Int) = PendingIntent.getService(this, code,
             Intent(this, ClumsyVpnService::class.java).setAction(action),
@@ -228,9 +243,17 @@ class ClumsyVpnService : VpnService(), ProtectSocket {
 
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat)
-            .setContentTitle(if (paused) "Paused · $target" else "Impairing · $target")
-            .setContentText(if (paused) "Traffic passes untouched" else active)
-            .setStyle(Notification.BigTextStyle().bigText((if (paused) "Traffic passes untouched\n$active" else active) + scope))
+            .setContentTitle((if (paused) "Paused · $target" else "Impairing · $target") + rec)
+            .setContentText(when {
+                paused -> "Traffic passes untouched"
+                scenario != null -> "${scenario.name}: ${scenario.step} (${scenario.index + 1}/${scenario.total})"
+                else -> active
+            })
+            .setStyle(Notification.BigTextStyle().bigText(when {
+                paused -> "Traffic passes untouched\n$active"
+                scenario != null -> "${scenario.name}: ${scenario.step} (${scenario.index + 1}/${scenario.total})\nAfterwards: $active"
+                else -> active
+            } + scope))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
@@ -260,6 +283,9 @@ class ClumsyVpnService : VpnService(), ProtectSocket {
     }
 
     private fun stopTunnel() {
+        ScenarioRunner.cancel()
+        Capture.stop()
+        tunnel = null
         thread?.stopThread()
         thread = null
         try {

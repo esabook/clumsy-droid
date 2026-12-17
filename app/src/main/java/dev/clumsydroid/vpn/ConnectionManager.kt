@@ -88,6 +88,8 @@ class ConnectionManager private constructor() : CloseableConnection {
     fun addClientData(buffer: ByteBuffer, session: Connection): Int =
         if (buffer.limit() <= buffer.position()) 0 else session.setSendingData(buffer)
 
+    fun connections(): List<Connection> = ArrayList(table.values)
+
     fun closeAll() {
         for (key in ArrayList(table.keys)) {
             val connection = table.remove(key) ?: continue

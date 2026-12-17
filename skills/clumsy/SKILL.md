@@ -32,6 +32,11 @@ adb shell am broadcast -n $C/.ControlReceiver -a set --es drop 5 --es drop_dir i
 adb shell am broadcast -n $C/.ControlReceiver -a status
 adb shell am broadcast -n $C/.ControlReceiver -a pause     # everything passes untouched; resume to restore
 adb shell am broadcast -n $C/.ControlReceiver -a resume
+# Timed events and scenarios (VPN must be running); your config comes back afterwards
+adb shell am broadcast -n $C/.ControlReceiver -a scenario --es scenario elevator
+adb shell am broadcast -n $C/.ControlReceiver -a scenario --es steps "4g:10,offline:5,cut,3g:20" --es name Commute
+adb shell am broadcast -n $C/.ControlReceiver -a cancel    # stop the running scenario
+adb shell am broadcast -n $C/.ControlReceiver -a cut       # TCP reset on every open connection, now
 adb shell am start -n $C/.ControlActivity -a stop          # always stop when done
 ```
 
@@ -87,7 +92,10 @@ adb shell am broadcast -n $C/.ControlReceiver -a set --es filter "'udp and not p
 | Offline but "connected" | `--es profile offline` (requests time out, not fail fast) |
 | Custom latency with jitter | `--es lag 150:50` |
 | Flaky, bursty | `--es throttle 500:20 --es ood 5` |
-| Connections cut | `--es reset 5` |
+| Random connection resets | `--es reset 5` |
+| Network change (all connections drop) | `-a cut` |
+| Elevator / tunnel / flaky Wi-Fi / Wi-Fi→mobile | `-a scenario --es scenario elevator` (`tunnel`, `flaky-wifi`, `handover`) |
+| Offline for N seconds, then back | `-a scenario --es steps "offline:N"` |
 | Only one API host | add `--es filter "'host api.example.com'"` |
 | Game UDP only | add `--es filter "'udp and not port 53 and not port 443'"` |
 
@@ -98,7 +106,10 @@ adb shell am broadcast -n $C/.ControlReceiver -a set --es filter "'udp and not p
 - Quick latency check with the VPN on all apps: `adb shell ping -c 3 8.8.8.8` (ICMP goes through
   the VPN; `lag 300` on both directions adds ~600 ms per ping).
 - Compare with `pause`/`resume` instead of stop/start: connections stay open.
-- `status` has `"profile"`: the preset key the config matches, or `"custom"`.
+- `status` has `"profile"`: the preset key (or saved profile name) the config matches, or `"custom"`;
+  and `"scenario"`: `null`, or `{"name","step","of","now","remaining_s"}` while one runs. During a
+  scenario, `config` still shows your own settings; the step's preset is what is applied.
+- `steps` accepts preset keys and saved profile names (`<name>:<seconds>`, decimals allowed) and `cut`.
 
 ## 6. Gotchas
 

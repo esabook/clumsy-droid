@@ -32,8 +32,13 @@ object ControlArgs {
         // A network profile first, so other keys in the same command can adjust it.
         args["profile"]?.let { v ->
             val p = NetProfiles.byKey(v)
-            if (p == null) errors += "profile: unknown '$v', use one of " + NetProfiles.all.joinToString(", ") { it.key }
-            else c = p.apply(c)
+            val saved = if (p == null) SavedProfiles.byName(v) else null
+            when {
+                p != null -> c = p.apply(c)
+                saved != null -> c = saved.applyTo(c)
+                else -> errors += "profile: unknown '$v', use one of " +
+                    (NetProfiles.all.map { it.key } + SavedProfiles.list.value.map { it.name }).joinToString(", ")
+            }
         }
 
         for (k in args.keys) {
@@ -123,7 +128,11 @@ object ControlArgs {
         o.put("running", running)
         o.put("paused", Impairer.paused)
         o.put("target", target ?: "all")
-        o.put("profile", NetProfiles.match(cfg)?.key ?: "custom")
+        o.put("profile", NetProfiles.match(cfg)?.key ?: SavedProfiles.match(cfg)?.name ?: "custom")
+        o.put("scenario", ScenarioRunner.state.value?.let { s ->
+            org.json.JSONObject().put("name", s.name).put("step", s.index + 1).put("of", s.total).put("now", s.step)
+                .put("remaining_s", ((s.stepEndsAt - System.currentTimeMillis()).coerceAtLeast(0) + 999) / 1000)
+        } ?: org.json.JSONObject.NULL)
         o.put("config", org.json.JSONObject(cfg.toJson()))
         val hits = org.json.JSONObject()
         Fn.entries.forEach { hits.put(it.name.lowercase(), Impairer.hits.get(it.ordinal)) }

@@ -44,7 +44,12 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.CompositionLocalProvider
+import dev.clumsydroid.ui.CaptureRow
+import dev.clumsydroid.ui.CapturesPage
 import dev.clumsydroid.ui.DarkHw
+import dev.clumsydroid.ui.FilterPage
+import dev.clumsydroid.ui.NetworkPage
+import dev.clumsydroid.ui.Page
 import dev.clumsydroid.ui.HwIcon
 import dev.clumsydroid.ui.IconKey
 import dev.clumsydroid.ui.LightHw
@@ -140,7 +145,7 @@ private fun ClumsyScreen() {
     val cfg by Impairer.configFlow.collectAsState()
     val target by Settings.target.collectAsState()
     var apps by remember { mutableStateOf<List<AppEntry>?>(null) }
-    var picking by remember { mutableStateOf(false) }
+    var page by remember { mutableStateOf(Page.MAIN) }
     val paused by Impairer.pausedFlow.collectAsState()
     val (hits, packets) = rememberCounters(running)
 
@@ -164,13 +169,44 @@ private fun ClumsyScreen() {
         if (prepare != null) vpnPermission.launch(prepare) else ClumsyVpnService.start(context, target)
     }
 
-    if (picking) {
-        AppPickerScreen(apps, target, onPick = { pkg ->
-            picking = false
-            Settings.setTarget(context, pkg)
-            if (running) ClumsyVpnService.start(context, pkg) // reapplies the per-app route
-        }, onClose = { picking = false })
-        return
+    // Export / import of the whole setup (NetworkPage).
+    val exporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) {
+            val ok = runCatching {
+                context.contentResolver.openOutputStream(uri)!!.use { it.write(Settings.exportSetup().toByteArray()) }
+            }.isSuccess
+            Toast.makeText(context, if (ok) "Setup exported" else "Export failed", Toast.LENGTH_SHORT).show()
+        }
+    }
+    val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            val text = runCatching { context.contentResolver.openInputStream(uri)!!.use { it.readBytes().decodeToString() } }
+                .getOrNull()
+            val err = if (text == null) "could not read the file" else Settings.importSetup(context, text)
+            if (err == null && running) ClumsyVpnService.start(context, Settings.target.value)
+            Toast.makeText(context, err?.let { "Import failed: $it" } ?: "Setup imported", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val back = { page = Page.MAIN }
+    when (page) {
+        Page.TARGET -> {
+            AppPickerScreen(apps, target, onPick = { pkg ->
+                page = Page.MAIN
+                Settings.setTarget(context, pkg)
+                if (running) ClumsyVpnService.start(context, pkg) // reapplies the per-app route
+            }, onClose = back)
+            return
+        }
+        Page.FILTER -> { FilterPage(cfg.filter, { update(cfg.copy(filter = it)); page = Page.MAIN }, back); return }
+        Page.NETWORK -> {
+            NetworkPage(cfg, ::update, back,
+                onExport = { exporter.launch("clumsy-setup.json") },
+                onImport = { importer.launch(arrayOf("*/*")) })
+            return
+        }
+        Page.CAPTURES -> { CapturesPage(back); return }
+        Page.MAIN -> {}
     }
 
     Column(
@@ -216,15 +252,16 @@ private fun ClumsyScreen() {
                         height = 36.dp, bold = true)
                 }
                 // Target: Android's stand-in for clumsy's WinDivert filter.
-                TargetField(apps, target) { picking = true }
+                TargetField(apps, target) { page = Page.TARGET }
                 // Narrower still: one server, port or protocol of that app.
-                FilterField(cfg, ::update)
+                FilterField(cfg, ::update, onPresets = { page = Page.FILTER })
+                CaptureRow(running) { page = Page.CAPTURES }
             }
         }
 
         // Functions: one rack row each, in clumsy's order.
         HwPanel(Modifier.fillMaxWidth()) {
-            FunctionRack(cfg, hits, ::update)
+            FunctionRack(cfg, hits, ::update, onNetwork = { page = Page.NETWORK })
         }
     }
 }

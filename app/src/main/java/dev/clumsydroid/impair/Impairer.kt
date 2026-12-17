@@ -23,9 +23,13 @@ object Impairer {
 
     private val allOff = Fn.entries.fold(ClumsyConfig()) { c, f -> c.with(f, c.sw(f).copy(enabled = false)) }
 
-    /** What the pipelines apply: the config, or nothing while paused. */
+    /** Set by a running scenario (ScenarioRunner): replaces the functions for its current step. */
+    @Volatile
+    var override: ClumsyConfig? = null
+
+    /** What the pipelines apply: nothing while paused, else a scenario step, else the config. */
     val effective: ClumsyConfig
-        get() = if (_paused.value) allOff else _config.value
+        get() = if (_paused.value) allOff else override ?: _config.value
 
     @Volatile
     private var compiled: Pair<String, Filter?> = "" to null
