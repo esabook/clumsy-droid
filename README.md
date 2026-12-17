@@ -3,7 +3,8 @@
 **Clumsy membuat jaringan sebuah aplikasi Android jadi jauh lebih buruk, secara terkendali dan interaktif.**
 
 [Pengenalan](#pengenalan) · [Beraksi](#beraksi) · [Detail](#detail) · [Build](#build--install) ·
-[Manual](#pemakaian-layar) · [Filter](docs/filter.md) · [Kontrol adb](#kontrol-via-adb-untuk-ai-agent)
+[Istilah](#istilah) · [Manual](#pemakaian-layar) · [Filter](docs/filter.md) · [FAQ](#faq) ·
+[Kontrol adb](#kontrol-via-adb-untuk-ai-agent)
 
 Versi Android dari [clumsy](https://jagt.github.io/clumsy/) untuk Windows.
 
@@ -74,6 +75,22 @@ Aplikasi memakai izin `QUERY_ALL_PACKAGES` agar layar Target bisa menampilkan se
 akses internet, termasuk aplikasi sistem. Izin ini membuat aplikasi tidak cocok untuk Play Store,
 tapi tidak masalah untuk tool pengujian internal.
 
+## Istilah
+
+- **Aplikasi target**: aplikasi yang traffic-nya dilewatkan ke Clumsy (dipilih di *Target*).
+  Aplikasi lain tidak lewat VPN sama sekali, jadi tidak terpengaruh.
+- **OUT (outbound)**: paket dari aplikasi target ke server.
+- **IN (inbound)**: paket dari server ke aplikasi target.
+- **Filter**: memilih sebagian paket aplikasi target (protokol, port, IP, nama host). Hanya paket
+  yang cocok yang diganggu; sisanya diteruskan apa adanya.
+- **Capture**: Clumsy menerima paket aplikasi target lewat antarmuka VPN (TUN) sebelum sampai
+  ke jaringan atau ke aplikasi.
+- **Reinject**: setelah diproses (ditahan, diduplikasi, diubah), paket diteruskan lagi ke server
+  atau ke aplikasi, seolah tidak pernah lewat Clumsy.
+- **Chance**: peluang sebuah paket terkena fungsi tersebut, dalam persen.
+- **Pause**: semua fungsi dilewati sementara tanpa mematikan VPN, sehingga koneksi yang terbuka
+  tidak putus.
+
 ## Pemakaian (layar)
 
 1. **Target**: ketuk untuk membuka daftar aplikasi layar penuh (cari berdasarkan nama atau package;
@@ -94,6 +111,25 @@ tapi tidak masalah untuk tool pengujian internal.
 | Tamper | Chance %, Redo checksum | 10, ya |
 | Set TCP RST | Chance % | 0 |
 | Bandwidth | Limit KB/s | 10 |
+
+**Indikator**
+
+- Header: LED hijau berarti VPN aktif dan fungsi sedang bekerja. Angka `IN`/`OUT` adalah jumlah
+  paket masuk dan keluar aplikasi target sejak Start. Saat di-pause, tertulis `PAUSED`.
+- Tombol fungsi: menyala hijau dengan LED saat fungsinya aktif. LED berkedip setiap kali ada paket
+  yang benar-benar terkena. Tidak berkedip berarti tidak ada traffic yang cocok dengan target,
+  filter, atau arah yang dipilih.
+- Kolom Filter: garis merah dan pesan di bawahnya berarti ekspresinya salah. Filter lama tetap
+  dipakai sampai ekspresinya benar.
+
+**Tips**
+
+- Jangan pasang Chance 100% (misalnya Drop) kecuali memang ingin koneksi mati total. Gangguan kecil
+  seperti drop 2–5% atau lag 100–300 ms biasanya sudah cukup untuk memunculkan bug.
+- Uji cepat: pilih Chrome sebagai target, filter `tcp 443`, nyalakan Lag 500 ms, lalu buka
+  sebuah situs. Halaman akan terasa lambat dan LED Lag berkedip.
+- Untuk game atau aplikasi realtime, mulai dari preset *Game UDP* supaya DNS dan HTTPS-nya tidak
+  ikut terganggu.
 
 ## Filter
 
@@ -178,6 +214,41 @@ adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a set --es filter "'
 
 **Paralel:** Android hanya mengizinkan satu VPN aktif per perangkat, jadi konfigurasi bersifat global.
 Untuk beberapa agent sekaligus, beri setiap agent emulator/perangkat sendiri (`adb -s <serial>`).
+
+## FAQ
+
+**Lag terasa jauh lebih besar dari nilai yang diset.**
+Lag berlaku per paket, per arah. Dengan lag 300 ms di IN dan OUT, satu ping (pergi dan pulang)
+bertambah 600 ms; di emulator, ping 13 ms menjadi sekitar 630 ms. Koneksi HTTPS baru butuh
+beberapa kali bolak-balik (handshake TCP, handshake TLS, lalu request), jadi lag-nya menumpuk.
+Halaman yang memuat beberapa request secara berurutan menumpuk lebih banyak lagi. Nilai parameter
+mengatur perilaku, bukan target total yang presisi.
+
+**Apakah Clumsy menambah overhead?**
+Ya. Semua traffic aplikasi target melewati stack TCP/UDP userspace, meski tidak ada fungsi yang
+menyala atau paketnya tidak cocok dengan filter. Biasanya tidak terasa, tapi untuk hasil yang
+bersih pilih satu aplikasi sebagai target, bukan *All apps*.
+
+**Filter `host ...` tidak kena.**
+Nama host dikenali dari jawaban DNS dan SNI HTTPS yang lewat setelah VPN aktif. Koneksi yang
+sudah terbuka sebelum Start, *Private DNS* (DoT), atau aplikasi yang memakai DNS-over-HTTPS
+sendiri tidak memberi nama tersebut. Lihat [docs/filter.md](docs/filter.md) untuk detail dan
+jalan keluarnya, atau pilih host dari daftar *Seen hosts*.
+
+**Traffic tiba-tiba normal lagi.**
+Android hanya mengizinkan satu VPN aktif. Jika aplikasi VPN lain dinyalakan, Clumsy dicabut
+sistem dan berhenti sendiri (notifikasinya hilang). Hal yang sama terjadi bila prosesnya
+dimatikan oleh battery saver ROM tertentu; lihat [Notifikasi & panel melayang](#notifikasi--panel-melayang).
+Saat Clumsy berhenti, traffic kembali normal, bukan terblokir.
+
+**Aplikasi yang diuji tidak bisa terhubung sama sekali.**
+Cek dulu apakah ada fungsi dengan Chance 100%, Bandwidth yang sangat kecil, atau Set TCP RST
+yang tinggi. Tekan Pause di notifikasi atau panel: jika aplikasinya langsung normal, penyebabnya
+adalah pengaturan gangguan. Jika tetap tidak bisa, kemungkinan aplikasinya memakai sesuatu yang
+belum didukung (lihat [Batasan](#batasan)), misalnya IPv6-only atau UDP P2P.
+
+**Apakah perlu root atau perubahan di aplikasi yang diuji?**
+Tidak. Clumsy hanya memakai izin VPN biasa, dan aplikasi yang diuji tidak perlu diubah.
 
 ## Cara kerja
 
