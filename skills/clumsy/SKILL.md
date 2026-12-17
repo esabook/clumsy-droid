@@ -15,9 +15,8 @@ Always pass `-s <serial>` (or set `ANDROID_SERIAL`) when more than one device is
 
 ```sh
 adb shell pm path dev.clumsydroid || {
-  git clone https://github.com/esabook/clumsy-droid && cd clumsy-droid &&
-  ./gradlew assembleDebug &&                      # needs Android SDK + JDK 17
-  adb install -r app/build/outputs/apk/debug/app-debug.apk
+  curl -fsSL -o /tmp/clumsy.apk https://github.com/esabook/clumsy-droid/releases/latest/download/clumsy.apk &&
+  adb install -r /tmp/clumsy.apk
 }
 adb shell appops set dev.clumsydroid ACTIVATE_VPN allow   # skip the VPN consent dialog
 ```

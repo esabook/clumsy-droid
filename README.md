@@ -64,6 +64,15 @@ dan urutan yang sama. Baca [manual](#pemakaian-layar) di bawah, termasuk
 
 ## Build & install
 
+APK siap pasang (Android 8.0+) ada di [Releases](https://github.com/esabook/clumsy-droid/releases/latest):
+
+```sh
+curl -fsSL -o clumsy.apk https://github.com/esabook/clumsy-droid/releases/latest/download/clumsy.apk
+adb install -r clumsy.apk
+```
+
+Atau build sendiri:
+
 ```sh
 ./gradlew assembleDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk
