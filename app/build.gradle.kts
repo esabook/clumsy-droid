@@ -33,9 +33,25 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // R8: shrink, optimize and obfuscate the code, then drop unused resources.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             if (keystore != null) signingConfig = signingConfigs.getByName("release")
         }
+    }
+
+    // Only English and Indonesian text in the app; drop other languages from the libraries.
+    androidResources {
+        localeFilters += listOf("en", "in")
+    }
+
+    // Files only build tools or reflection read: licenses, library versions, Kotlin metadata.
+    packaging {
+        resources.excludes += listOf(
+            "META-INF/**/LICENSE*", "META-INF/*.version", "META-INF/*.kotlin_module",
+            "kotlin/**", "DebugProbesKt.bin", "**/*.properties",
+        )
     }
 
     compileOptions {

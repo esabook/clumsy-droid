@@ -225,7 +225,8 @@ private fun FunctionRow(fn: Fn, cfg: ClumsyConfig, hits: Long, update: (ClumsyCo
     // Values sit right of the keys when they fit, else on a line of their own underneath.
     val keyW = rackLabelWidth(maxWidth)
     val count = if (fn in TWO_VALUES) 2 else 1
-    val minValue = 74.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+    // Room for "15000 ±ms" or "99999 ↓KB/s" at the current font size.
+    val minValue = (if (fn == Fn.BANDWIDTH) 84.dp else 62.dp) * LocalDensity.current.fontScale.coerceAtLeast(1f)
     val inline = maxWidth - keyW - 40.dp - 46.dp - 20.dp >= minValue * count + 6.dp * (count - 1)
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         @Composable
