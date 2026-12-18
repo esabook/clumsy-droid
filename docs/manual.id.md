@@ -1,0 +1,155 @@
+# Manual
+
+[English](manual.md) · **Bahasa Indonesia**
+
+## Istilah
+
+- **Aplikasi target**: aplikasi yang traffic-nya dilewatkan ke Clumsy (dipilih di *Target*).
+  Aplikasi lain tidak lewat VPN sama sekali, jadi tidak terpengaruh.
+- **OUT (outbound)**: paket dari aplikasi target ke server.
+- **IN (inbound)**: paket dari server ke aplikasi target.
+- **Filter**: memilih sebagian paket aplikasi target (protokol, port, IP, nama host). Hanya paket
+  yang cocok yang diganggu; sisanya diteruskan apa adanya.
+- **Capture**: Clumsy menerima paket aplikasi target lewat antarmuka VPN (TUN) sebelum sampai
+  ke jaringan atau ke aplikasi.
+- **Reinject**: setelah diproses (ditahan, diduplikasi, diubah), paket diteruskan lagi ke server
+  atau ke aplikasi, seolah tidak pernah lewat Clumsy.
+- **Chance**: peluang sebuah paket terkena fungsi tersebut, dalam persen.
+- **Pause**: semua fungsi dilewati sementara tanpa mematikan VPN, sehingga koneksi yang terbuka
+  tidak putus.
+
+## Pemakaian (layar)
+
+Bar bawah punya tiga tab: **Clumsy** (siput, kontrol di bawah ini), **Traffic** (rekaman paket),
+dan **Profiles** (preset, profil tersimpan, event, skenario, serta export/import setup).
+
+1. **Target**: ketuk untuk membuka daftar aplikasi layar penuh (cari berdasarkan nama atau package;
+   aplikasi sistem diberi tag SYSTEM). Centang hingga 5 aplikasi, atau pilih *All apps*; DONE atau
+   BACK menyimpan pilihan. Aplikasi keenam ditolak dengan peringatan di atas layar. Bersama Filter,
+   ini pengganti filter WinDivert di clumsy.
+2. **Filter** (opsional): batasi gangguan ke server, port, atau protokol tertentu dari aplikasi target.
+   Kosong berarti semua traffic aplikasi. Lihat [Filter](#filter).
+3. **Start**: pertama kali muncul dialog izin VPN. Tombol **?** di sebelahnya membuka manual ini (versi Inggris).
+4. Ketuk nama fungsi untuk menyalakannya (LED hijau), pilih arah **IN**/**OUT**, lalu ketuk nilai untuk
+   mengubahnya. Perubahan langsung berlaku tanpa restart. LED fungsi berkedip setiap kali ada paket yang terkena.
+
+| Fungsi | Parameter | Default (sama dengan clumsy) |
+|---|---|---|
+| Lag | Delay 0–15000 ms, Jitter ± ms | 50 ms, 0 |
+| Drop | Chance % | 10 |
+| Throttle | Timeframe 0–1000 ms, Chance %, Drop throttled | 30 ms, 10 |
+| Duplicate | Count 2–50, Chance % | 2, 10 |
+| Out of order | Chance % | 10 |
+| Tamper | Chance %, Redo checksum | 10, ya |
+| Set TCP RST | Chance % | 0 |
+| Bandwidth | Unduh (IN) KB/s, Unggah (OUT) KB/s | 10, 10 |
+
+**Preset jaringan**
+
+Baris **NETWORK** di atas daftar fungsi berisi kondisi jaringan siap pakai. Memilih salah satunya
+mengisi Lag (dengan jitter), Drop, dan Bandwidth untuk dua arah, dan mematikan fungsi lain; filter
+tetap. Begitu ada nilai yang diubah, tertulis *Custom*. Nilainya angka tipikal, bukan hasil
+pengukuran jaringan sungguhan. RTT dan jitter dihitung pulang-pergi (tiap arah mendapat separuhnya).
+
+| Preset (key `profile`) | RTT | Jitter | Loss | Unduh / Unggah |
+|---|---|---|---|---|
+| Off (`off`) | — | — | — | — |
+| 2G (GPRS) (`2g`) | 600 ms | ±120 ms | 2% | 50 / 25 kbps |
+| EDGE (`edge`) | 400 ms | ±80 ms | 1.5% | 200 / 100 kbps |
+| 3G (`3g`) | 200 ms | ±40 ms | 1% | 750 / 250 kbps |
+| 4G / LTE (`4g`) | 60 ms | ±15 ms | 0.1% | 12 / 4 Mbps |
+| 5G (`5g`) | 30 ms | ±6 ms | 0% | 50 / 10 Mbps |
+| Weak Wi-Fi (`weak-wifi`) | 80 ms | ±30 ms | 1% | 1 Mbps / 500 kbps |
+| Congested Wi-Fi (`busy-wifi`) | 150 ms | ±80 ms | 5% | 2 / 1 Mbps |
+| Satellite (GEO) (`satellite`) | 650 ms | ±30 ms | 0.5% | 5 / 1 Mbps |
+| Offline (`offline`) | — | — | 100% | — |
+
+*Offline* membuat jaringan tetap "terhubung" tetapi tidak ada yang lewat, sehingga request
+timeout alih-alih langsung gagal.
+
+**Profil tersimpan, event, dan skenario**
+
+Tab **Profiles** (juga dibuka lewat tombol di ujung baris NETWORK) juga berisi:
+
+- **Saved**: saat baris NETWORK menampilkan *Custom*, tombol **SAVE** meminta nama lalu menyimpan
+  saklar dan nilai semua fungsi (tanpa filter). Ketuk profil untuk menerapkannya; ✕ (ketuk dua kali) menghapusnya.
+- **Events**, sekali jalan selama VPN aktif: *Offline for 10 s*, *2G for 60 s*, *Cut all
+  connections* (semua koneksi terbuka di-reset TCP dan socket UDP dibuka ulang, seperti saat ponsel
+  pindah jaringan).
+- **Scenarios** berganti preset seiring waktu: *Elevator ride* (4G 20s → Offline 15s → 4G 20s),
+  *Train through a tunnel* (4G → 2G → Offline → 3G), *Flaky Wi-Fi*, *Wi-Fi to mobile handover*
+  (Wi-Fi lemah → putus semua koneksi → 4G). Baris NETWORK menampilkan langkah yang sedang berjalan
+  dan hitung mundurnya; CANCEL menghentikannya. Pengaturan Anda sendiri tidak diubah dan berlaku lagi
+  setelah selesai. Buat skenario sendiri lewat **+ New scenario** di bawah daftar: beri nama,
+  pilih lama tiap langkah, lalu ketuk jaringan (atau *Cut connections*) sesuai urutan; UNDO menghapus
+  langkah terakhir. Nama yang sama menggantikannya; tombol tempat sampah (ketuk dua kali)
+  menghapusnya. Lewat adb langkah yang sama ditulis `4g:10,offline:5,cut`.
+- **IP version**: *IPv4 only* meniru jaringan tanpa IPv6: IPv6 dibuang dan query DNS AAAA dijawab
+  kosong, untuk menguji apakah aplikasi tetap jalan di jaringan IPv4 saja. Baris NETWORK
+  menampilkan *IPv4 only* selama aktif.
+- **Setup**: EXPORT menulis pengaturan, aplikasi target (hingga 5), profil, dan skenario tersimpan ke satu file
+  JSON; IMPORT membacanya kembali (pengaturan dan target diganti, profil dan skenario ditambahkan).
+
+**Rekam paket (PCAP)**
+
+Baris **CAPTURE** merekam paket aplikasi target ke file `.pcap` (raw IP, bisa dibuka di
+Wireshark): ● mulai, ■ berhenti, dan tombol daftar membuka rekaman tersimpan (tab **Traffic**). Ketuk rekaman untuk
+SHARE atau DELETE (ketuk dua kali). Paket keluar direkam seperti yang dikirim aplikasi, paket masuk
+seperti yang diterima aplikasi, jadi rekaman menunjukkan jaringan yang dialami aplikasi; maksimal
+100 MB per file.
+
+**Indikator**
+
+- Header: LED hijau berarti VPN aktif dan fungsi sedang bekerja. Angka `IN`/`OUT` adalah jumlah
+  paket masuk dan keluar aplikasi target sejak Start. Saat di-pause, tertulis `PAUSED`.
+- Tombol fungsi: menyala hijau dengan LED saat fungsinya aktif. LED berkedip setiap kali ada paket
+  yang benar-benar terkena. Tidak berkedip berarti tidak ada traffic yang cocok dengan target,
+  filter, atau arah yang dipilih.
+- Kolom Filter: garis merah dan pesan di bawahnya berarti ekspresinya salah. Filter lama tetap
+  dipakai sampai ekspresinya benar.
+
+**Tips**
+
+- Jangan pasang Chance 100% (misalnya Drop) kecuali memang ingin koneksi mati total. Gangguan kecil
+  seperti drop 2–5% atau lag 100–300 ms biasanya sudah cukup untuk memunculkan bug.
+- Uji cepat: pilih Chrome sebagai target, filter `tcp 443`, nyalakan Lag 500 ms, lalu buka
+  sebuah situs. Halaman akan terasa lambat dan LED Lag berkedip.
+- Untuk game atau aplikasi realtime, mulai dari preset *Game UDP* supaya DNS dan HTTPS-nya tidak
+  ikut terganggu.
+
+## Filter
+
+Batasi gangguan ke server, port, atau protokol tertentu dari aplikasi target, mirip filter WinDivert
+di clumsy. Contoh: `udp port 7777`, `host api.example.com`, `tcp 443 and not host cdn.example.com`.
+Paket yang tidak cocok lewat tanpa diganggu. Tombol di kanan kolom membuka preset dan daftar
+host yang baru dihubungi aplikasi target. Sintaks lengkap, cara nama host dikenali, dan
+batasannya ada di [docs/filter.id.md](filter.id.md).
+
+## Notifikasi & panel melayang
+
+Selama VPN aktif, ada notifikasi tetap (foreground service) berisi target dan fungsi yang menyala:
+
+- **Pause / Resume**: semua fungsi dilewati sementara (traffic lewat apa adanya). Tunnel dan
+  koneksi yang sedang terbuka tidak putus, jadi bisa membandingkan kondisi normal dan terganggu
+  tanpa restart.
+- **Stop**: matikan VPN, notifikasi, dan panel.
+- **Ketuk notifikasi**: membuka panel kontrol yang melayang di atas aplikasi yang diuji, mirip panel
+  volume. Aplikasi di bawahnya tetap berjalan (tidak `onPause`, dan tidak kehilangan fokus kecuali
+  saat Anda mengetik nilai). Ketuk di luar panel, tombol ✕ (dua kali), atau Back untuk menutupnya.
+  Panel butuh izin *Display over other apps*. Jika belum ada, ketukan pertama membuka halaman izin.
+  Di emulator atau perangkat uji bisa langsung lewat adb:
+  `adb shell appops set dev.clumsydroid SYSTEM_ALERT_WINDOW allow`
+- **Quick Settings tile "Clumsy"**: tambahkan lewat edit Quick Settings (ikon pensil). Saat
+  VPN aktif, tile berstatus *Impairing* atau *Paused*, dan ketukannya membuka panel. Saat VPN mati,
+  statusnya *Off* dan ketukannya membuka Clumsy. Shade harus ditutup supaya panel terlihat, dan
+  Android hanya mengizinkan itu lewat activity. Akibatnya aplikasi yang diuji mengalami
+  `onPause`/`onResume` sekejap saat panel dibuka dari tile; tidak demikian bila panel dibuka dari
+  notifikasi. Tambah tile lewat adb: `adb shell cmd statusbar add-tile dev.clumsydroid/.PanelTileService`
+- Android 13+: izin notifikasi diminta saat Start. Tanpa izin itu VPN tetap jalan, hanya
+  notifikasinya tidak tampil.
+
+Karena berjalan sebagai foreground service (dan VPN di-bind oleh sistem), proses tidak ikut dimatikan
+saat aplikasi yang diuji dipakai layar penuh atau Clumsy di-swipe dari Recents. Pengecualian:
+beberapa ROM (Xiaomi, Oppo, Vivo, dll.) punya battery saver agresif. Set battery Clumsy ke
+*No restrictions* di sana. Jika prosesnya tetap mati, VPN ikut lepas dan traffic kembali normal
+(bukan terblokir), dan notifikasinya hilang sebagai tanda.

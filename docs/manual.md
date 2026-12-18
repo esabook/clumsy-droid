@@ -1,0 +1,151 @@
+# Manual
+
+**English** · [Bahasa Indonesia](manual.id.md)
+
+## Terms
+
+- **Target app**: the app whose traffic goes through Clumsy (chosen under *Target*). Other apps do
+  not go through the VPN at all and are unaffected.
+- **OUT (outbound)**: packets from the target app to the server.
+- **IN (inbound)**: packets from the server to the target app.
+- **Filter**: picks part of the target app's packets (protocol, port, IP, host name). Only matching
+  packets are disturbed; the rest pass through as they are.
+- **Capture**: Clumsy receives the target app's packets through the VPN interface (TUN) before they
+  reach the network or the app.
+- **Reinject**: after processing (held, duplicated, altered), packets are passed on to the server
+  or the app as if they had never gone through Clumsy.
+- **Chance**: the probability, in percent, that a packet is hit by that function.
+- **Pause**: all functions are bypassed without stopping the VPN, so open connections stay up.
+
+## Using the app
+
+The bottom bar has three tabs: **Clumsy** (snail, the controls below), **Traffic** (packet
+captures) and **Profiles** (presets, saved profiles, events, scenarios and setup export/import).
+
+1. **Target**: tap to open a full-screen app list (search by name or package; system apps are
+   tagged SYSTEM). Tick up to 5 apps, or choose *All apps*; DONE or BACK keeps the choice. A sixth
+   app is refused with a warning at the top of the screen. Together with Filter, this replaces
+   clumsy's WinDivert filter.
+2. **Filter** (optional): limit the disturbance to certain servers, ports or protocols of the
+   target app. Empty means all of the app's traffic. See [Filter](#filter).
+3. **Start**: the first time, Android asks for VPN permission. The **?** key next to it opens this manual.
+4. Tap a function's name to enable it (green LED), choose **IN**/**OUT**, and tap a value to edit it.
+   Changes apply immediately, without a restart. A function's LED flashes whenever packets are hit.
+
+| Function | Parameters | Default (same as clumsy) |
+|---|---|---|
+| Lag | Delay 0–15000 ms, Jitter ± ms | 50 ms, 0 |
+| Drop | Chance % | 10 |
+| Throttle | Time frame 0–1000 ms, Chance %, Drop throttled | 30 ms, 10 |
+| Duplicate | Count 2–50, Chance % | 2, 10 |
+| Out of order | Chance % | 10 |
+| Tamper | Chance %, Redo checksum | 10, yes |
+| Set TCP RST | Chance % | 0 |
+| Bandwidth | Download (IN) KB/s, Upload (OUT) KB/s | 10, 10 |
+
+**Network presets**
+
+The **NETWORK** row above the functions holds ready-made conditions. Picking one fills in Lag
+(with jitter), Drop and Bandwidth for both directions and turns the other functions off; the
+filter is kept. Changing any value afterwards shows *Custom*. Values are typical figures, not
+measurements of a real network. RTT and jitter are per round trip (each direction gets half).
+
+| Preset (`profile` key) | RTT | Jitter | Loss | Down / Up |
+|---|---|---|---|---|
+| Off (`off`) | — | — | — | — |
+| 2G (GPRS) (`2g`) | 600 ms | ±120 ms | 2% | 50 / 25 kbps |
+| EDGE (`edge`) | 400 ms | ±80 ms | 1.5% | 200 / 100 kbps |
+| 3G (`3g`) | 200 ms | ±40 ms | 1% | 750 / 250 kbps |
+| 4G / LTE (`4g`) | 60 ms | ±15 ms | 0.1% | 12 / 4 Mbps |
+| 5G (`5g`) | 30 ms | ±6 ms | 0% | 50 / 10 Mbps |
+| Weak Wi-Fi (`weak-wifi`) | 80 ms | ±30 ms | 1% | 1 Mbps / 500 kbps |
+| Congested Wi-Fi (`busy-wifi`) | 150 ms | ±80 ms | 5% | 2 / 1 Mbps |
+| Satellite (GEO) (`satellite`) | 650 ms | ±30 ms | 0.5% | 5 / 1 Mbps |
+| Offline (`offline`) | — | — | 100% | — |
+
+*Offline* keeps the network "connected" but lets nothing through, so requests time out instead of
+failing at once.
+
+**Saved profiles, events and scenarios**
+
+The **Profiles** tab (also opened by the key at the end of the NETWORK row) also has:
+
+- **Saved**: while the NETWORK row shows *Custom*, its **SAVE** key asks for a name and keeps every
+  function's switches and values (without the filter). Tap a saved profile to apply it; ✕ (tapped twice) deletes it.
+- **Events**, one-shot while the VPN runs: *Offline for 10 s*, *2G for 60 s*, *Cut all connections*
+  (every open connection gets a TCP reset and UDP sockets are reopened, as when the phone changes
+  network).
+- **Scenarios** step through presets over time: *Elevator ride* (4G 20s → Offline 15s → 4G 20s),
+  *Train through a tunnel* (4G → 2G → Offline → 3G), *Flaky Wi-Fi*, *Wi-Fi to mobile handover*
+  (weak Wi-Fi → cut connections → 4G). The NETWORK row shows the running step and a countdown;
+  CANCEL stops it. Your own settings are never changed and apply again when it ends.
+  Make your own with **+ New scenario** under the list: give it a name, pick how long each step
+  holds, then tap networks (or *Cut connections*) in the order they should happen; UNDO removes the
+  last step. The same name replaces it; the bin key (tapped twice) deletes it. Over adb the same
+  steps are written `4g:10,offline:5,cut`.
+- **IP version**: *IPv4 only* behaves like a network without IPv6: IPv6 is dropped and DNS AAAA
+  lookups are answered empty, to test that the app works on IPv4-only networks. The NETWORK row
+  shows *IPv4 only* while it is on.
+- **Setup**: EXPORT writes the settings, target apps, saved profiles and scenarios to one JSON file;
+  IMPORT reads one back (it replaces the settings and target, and adds the profiles and scenarios).
+
+**Packet capture**
+
+The **CAPTURE** row records the target app's packets to a `.pcap` file (raw IP, opens in
+Wireshark): ● starts, ■ stops, and the list key opens the saved captures (the **Traffic** tab). Tap a capture for SHARE
+or DELETE (tapped twice). Outgoing packets are recorded as the app sent them and incoming ones as it
+received them, so a capture shows the network the app experienced; up to 100 MB per file.
+
+**Indicators**
+
+- Header: a green LED means the VPN is on and the functions are working. `IN`/`OUT` count the
+  target app's incoming and outgoing packets since Start. `PAUSED` shows while paused.
+- Function keys: lit green with an LED while the function is on. The LED flashes whenever a packet
+  is actually hit. No flashing means no traffic matches the target, filter or chosen direction.
+- Filter field: a red border and a message below it mean the expression is invalid. The previous
+  filter stays in use until the expression is fixed.
+
+**Tips**
+
+- Avoid a Chance of 100% (Drop, for example) unless you want the connection dead. Small
+  disturbances such as 2–5% drop or 100–300 ms lag are usually enough to surface bugs.
+- Quick test: target Chrome, filter `tcp 443`, enable Lag 500 ms, then open a website. Pages load
+  slowly and the Lag LED flashes.
+- For games and real-time apps, start from the *Game UDP* preset so DNS and HTTPS are left alone.
+
+## Filter
+
+Limit the disturbance to certain servers, ports or protocols of the target app, much like clumsy's
+WinDivert filter. Examples: `udp port 7777`, `host api.example.com`,
+`tcp 443 and not host cdn.example.com`. Packets that do not match pass untouched. The key to the
+right of the field opens presets and a list of hosts the target app has just contacted. Full
+syntax, how host names are recognised, and the limitations are in [docs/filter.md](filter.md).
+
+## Notification & floating panel
+
+While the VPN is on, a persistent notification (foreground service) shows the target and the
+enabled functions:
+
+- **Pause / Resume**: all functions are bypassed for now (traffic passes as it is). The tunnel and
+  open connections stay up, so you can compare normal and degraded conditions without a restart.
+- **Stop**: turns off the VPN, the notification and the panel.
+- **Tap the notification**: opens a control panel floating over the app under test, much like the
+  volume panel. The app underneath keeps running (no `onPause`, and it keeps focus except while you
+  type a value). Tap outside the panel, the ✕ key (twice) or Back to close it. The panel needs the
+  *Display over other apps* permission; without it, the first tap opens that permission page. On an
+  emulator or test device you can grant it over adb:
+  `adb shell appops set dev.clumsydroid SYSTEM_ALERT_WINDOW allow`
+- **Quick Settings tile "Clumsy"**: add it by editing Quick Settings (the pencil icon). While the VPN
+  is on, the tile shows *Impairing* or *Paused* and tapping it opens the panel. While the VPN is off,
+  it shows *Off* and tapping it opens Clumsy. The shade has to close for the panel to be seen, and
+  Android only allows that through an activity, so the app under test gets a brief
+  `onPause`/`onResume` when the panel is opened from the tile (not when opened from the
+  notification). Add the tile over adb: `adb shell cmd statusbar add-tile dev.clumsydroid/.PanelTileService`
+- Android 13+: notification permission is requested on Start. Without it the VPN still runs; only
+  the notification is hidden.
+
+Because it runs as a foreground service (and the system binds the VPN), the process is not killed
+when the app under test runs full screen or when Clumsy is swiped away from Recents. The exception
+is ROMs with aggressive battery savers (Xiaomi, Oppo, Vivo, and others): set Clumsy's battery usage
+to *No restrictions* there. If the process is still killed, the VPN goes with it, traffic returns
+to normal (it is not blocked), and the notification disappears as a sign.

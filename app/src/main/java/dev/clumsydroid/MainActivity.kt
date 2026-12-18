@@ -107,8 +107,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
-/** The README on GitHub: the in-app help. */
-const val HELP_URL = "https://github.com/esabook/clumsy-droid#readme"
+/** The manual on GitHub: the in-app help. */
+const val HELP_URL = "https://github.com/esabook/clumsy-droid/blob/main/docs/manual.md"
 
 class MainActivity : ComponentActivity() {
     companion object {
@@ -294,7 +294,7 @@ private fun HomeTab(
                         }
                     }
                     val context = LocalContext.current
-                    IconKey(HwIcon.HELP, "Help: open the README on GitHub", false, {
+                    IconKey(HwIcon.HELP, "Help: open the manual on GitHub", false, {
                         try {
                             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(HELP_URL)))
                         } catch (_: android.content.ActivityNotFoundException) {
