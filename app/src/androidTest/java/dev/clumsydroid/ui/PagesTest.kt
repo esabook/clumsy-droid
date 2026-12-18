@@ -10,6 +10,8 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
@@ -112,8 +114,9 @@ class PagesTest {
         rule.onNodeWithText("+ 3G").performScrollTo().performClick()
         rule.onNodeWithText("+ Cut connections").performScrollTo().performClick()
         rule.onNodeWithText("+ 2G").performScrollTo().performClick()
-        rule.onNodeWithText("UNDO").performScrollTo().performClick() // drops 2G
-        rule.onNodeWithText("3G 5s → cut connections").performScrollTo().assertIsDisplayed()
+        rule.onAllNodesWithText("✕").onLast().performScrollTo().performClick() // drops 2G, the last step
+        rule.onNodeWithText("2. cut connections").performScrollTo().assertIsDisplayed() // one step per row
+        rule.onNodeWithText("2G 5s", substring = true).assertDoesNotExist()
         rule.onNodeWithText("SAVE").performScrollTo().performClick()
         rule.waitForIdle()
         assertEquals("3g:5,cut", SavedScenarios.byName("ui test")?.steps)
@@ -170,7 +173,7 @@ class PagesTest {
     fun rackKeysChangeTheConfigAndTheNetworkRowShowsIpv4Only() {
         var cfg by mutableStateOf(ClumsyConfig())
         show { FunctionRack(cfg, List(Fn.entries.size) { 0L }, { cfg = it }, {}) }
-        rule.onNodeWithText("LAG").performClick()
+        rule.onNodeWithContentDescription("Lag on").performClick() // the row's switch
         rule.waitForIdle()
         assertTrue(cfg.sw(Fn.LAG).enabled)
         rule.onNodeWithText("Custom").assertIsDisplayed() // lag on alone matches no preset

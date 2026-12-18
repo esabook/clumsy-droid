@@ -402,7 +402,7 @@ private fun NavItem(t: Tab, on: Boolean, dot: Color?, onClick: () -> Unit, fallb
     var seen by remember { mutableStateOf(on) }
     LaunchedEffect(on) {
         if (!on) { scale.animateTo(1f, tween(150)); return@LaunchedEffect }
-        if (seen) return@LaunchedEffect.also { seen = false } // already selected at first show
+        if (seen) { seen = false; return@LaunchedEffect } // already selected at first show
         scale.snapTo(0.72f)
         scale.animateTo(1f, spring(dampingRatio = 0.3f, stiffness = 520f))
     }

@@ -544,6 +544,10 @@ fun ValueField(
                 LaunchedEffect(ime) {
                     if (ime) imeShown = true else if (imeShown) commit()
                 }
+                // A hidden tab stays composed: leaving it ends the edit, so its back handler and
+                // key focus do not linger behind another tab.
+                val tabActive = LocalTabActive.current
+                LaunchedEffect(tabActive) { if (!tabActive) commit() }
                 // The floating panel has no back dispatcher; it ends edits by losing focus instead.
                 if (LocalOnBackPressedDispatcherOwner.current != null) BackHandler { commit() }
                 if (text.text.isEmpty() && placeholder.isNotEmpty()) {
