@@ -1,0 +1,1 @@
+Make one app's network worse on purpose: lag, packet loss, bandwidth. No root.

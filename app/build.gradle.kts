@@ -54,6 +54,13 @@ android {
         )
     }
 
+    // No Google-encrypted dependency block in the APK or bundle: F-Droid and IzzyOnDroid
+    // cannot read it and flag it.
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

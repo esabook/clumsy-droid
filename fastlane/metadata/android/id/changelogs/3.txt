@@ -1,0 +1,6 @@
+• Hingga 5 aplikasi target
+• Navigasi bawah: Clumsy, Traffic, Profiles
+• Mode IPv4 saja; buat skenario sendiri langkah demi langkah
+• Tombol SAVE untuk pengaturan custom; halaman berkelompok
+• Rekam paket tanpa UI tersendat
+• Perbaikan TCP MSS; APK mengecil dari 9,3 MB ke 1,2 MB

@@ -28,5 +28,5 @@ tanpa root, proxy, atau mengubah aplikasi yang diuji.
 
 ## Lisensi
 
-Lihat [`NOTICE`](NOTICE) dan [`LICENSE-ProxyPin`](LICENSE-ProxyPin). Berdasarkan ide dan perilaku
+[GPL-3.0](LICENSE). Lihat [`NOTICE`](NOTICE) dan [`LICENSE-ProxyPin`](LICENSE-ProxyPin) untuk kode pihak ketiga. Berdasarkan ide dan perilaku
 [clumsy](https://github.com/jagt/clumsy) karya Chen Tao (MIT). Ikon dari [Lucide](https://lucide.dev) (ISC).

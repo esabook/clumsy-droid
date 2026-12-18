@@ -1,0 +1,28 @@
+Clumsy membuat jaringan sebuah aplikasi Android jadi lebih buruk, dengan sengaja, terkendali dan interaktif. Pakai untuk menemukan bug yang hanya muncul di koneksi jelek: retry yang tidak ada, loading tanpa akhir, timeout, request terduplikasi, crash.
+
+Ini versi Android dari clumsy untuk Windows. Dengan VpnService Android, Clumsy menangkap paket aplikasi yang Anda pilih, menahannya, lalu mengganggunya sebelum diteruskan. Semua terjadi di ponsel; tidak ada yang dikirim ke tempat lain.
+
+<b>Fitur</b>
+<ul>
+<li>Lag (dengan jitter), drop, throttle, duplicate, out of order, tamper, TCP reset dan batas bandwidth, masing-masing untuk arah masuk, keluar, atau keduanya</li>
+<li>Preset jaringan: 2G, EDGE, 3G, 4G, 5G, Wi-Fi lemah atau padat, satelit, offline</li>
+<li>Event dan skenario berwaktu: offline 10 detik, putus semua koneksi, naik lift, kereta lewat terowongan, pindah Wi-Fi ke seluler, atau skenario buatan sendiri langkah demi langkah</li>
+<li>Target satu aplikasi, hingga lima, atau semua aplikasi; sisa ponsel tidak terpengaruh</li>
+<li>Filter berdasarkan protokol, port, alamat IP, atau nama host, misalnya <i>tcp 443 and not host cdn.example.com</i></li>
+<li>TCP, UDP (game, QUIC) dan ping ICMP, IPv4 dan IPv6, plus mode IPv4 saja</li>
+<li>Panel kontrol melayang di atas aplikasi yang diuji, notifikasi dan tile Quick Settings; pause dan resume tanpa memutus koneksi</li>
+<li>Rekam paket ke .pcap untuk Wireshark</li>
+<li>Bisa dikendalikan lewat adb, untuk skrip uji dan AI agent</li>
+</ul>
+
+<b>Izin</b>
+<ul>
+<li>VPN: untuk melewatkan traffic aplikasi target ke Clumsy. Hanya di perangkat; tanpa server jarak jauh.</li>
+<li>Query all packages: agar daftar target bisa menampilkan semua aplikasi yang punya akses internet.</li>
+<li>Tampil di atas aplikasi lain (opsional): untuk panel melayang.</li>
+<li>Notifikasi: untuk kontrol selama gangguan berjalan.</li>
+</ul>
+
+Tanpa root, tanpa proxy, tanpa mengubah aplikasi yang diuji. Android hanya mengizinkan satu VPN aktif, jadi Clumsy tidak bisa berjalan bersamaan dengan aplikasi VPN lain.
+
+Manual, sintaks filter, dan kontrol adb: https://github.com/esabook/clumsy-droid

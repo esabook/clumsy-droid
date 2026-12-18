@@ -1,0 +1,6 @@
+• Up to 5 target apps
+• Bottom navigation: Clumsy, Traffic, Profiles
+• IPv4-only mode; build your own scenario step by step
+• SAVE key for custom settings; grouped pages
+• Packet capture without UI lag
+• TCP MSS fixes; APK shrunk from 9.3 MB to 1.2 MB

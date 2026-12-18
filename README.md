@@ -28,5 +28,5 @@ proxy or changes to the app under test.
 
 ## License
 
-See [`NOTICE`](NOTICE) and [`LICENSE-ProxyPin`](LICENSE-ProxyPin). Based on the idea and behaviour of
+[GPL-3.0](LICENSE). See [`NOTICE`](NOTICE) and [`LICENSE-ProxyPin`](LICENSE-ProxyPin) for third-party code. Based on the idea and behaviour of
 [clumsy](https://github.com/jagt/clumsy) by Chen Tao (MIT). Icons from [Lucide](https://lucide.dev) (ISC).

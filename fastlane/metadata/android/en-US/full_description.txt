@@ -1,0 +1,28 @@
+Clumsy makes an Android app's network worse, on purpose, in a controlled and interactive way. Use it to find bugs that only show up on a bad connection: missing retries, endless spinners, timeouts, duplicated requests, crashes.
+
+It is an Android take on clumsy for Windows. Using Android's VpnService, Clumsy captures the packets of the apps you pick, holds them, and disturbs them before sending them on. Everything happens on the phone; nothing is sent anywhere else.
+
+<b>What it can do</b>
+<ul>
+<li>Lag (with jitter), drop, throttle, duplicate, out of order, tamper, TCP reset and bandwidth limit, each for incoming, outgoing or both directions</li>
+<li>Network presets: 2G, EDGE, 3G, 4G, 5G, weak or congested Wi-Fi, satellite, offline</li>
+<li>Events and timed scenarios: offline for 10 s, cut all connections, elevator ride, train through a tunnel, Wi-Fi to mobile handover, or your own step-by-step scenario</li>
+<li>Target one app, up to five, or all apps; the rest of the phone is untouched</li>
+<li>Filter by protocol, port, IP address or host name, e.g. <i>tcp 443 and not host cdn.example.com</i></li>
+<li>TCP, UDP (games, QUIC) and ICMP ping, IPv4 and IPv6, plus an IPv4-only mode</li>
+<li>Floating control panel over the app under test, notification and Quick Settings tile; pause and resume without dropping connections</li>
+<li>Packet capture to .pcap for Wireshark</li>
+<li>Scriptable over adb, for test scripts and AI agents</li>
+</ul>
+
+<b>Permissions</b>
+<ul>
+<li>VPN: to route the target apps' traffic through Clumsy. Only on the device; no remote server.</li>
+<li>Query all packages: so the target list can show every app with internet access.</li>
+<li>Display over other apps (optional): for the floating panel.</li>
+<li>Notifications: for the controls while impairment is running.</li>
+</ul>
+
+No root, no proxy, no changes to the app under test. Android allows one active VPN at a time, so Clumsy cannot run together with another VPN app.
+
+Manual, filter syntax and adb control: https://github.com/esabook/clumsy-droid
