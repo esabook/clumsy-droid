@@ -118,6 +118,20 @@ object Report {
         if (active) cur.incrementAndGet(dir.ordinal * N + DROPPED)
     }
 
+    /**
+     * Adds what a pipeline counted since its last flush, in one go: [c] by the indexes above
+     * (DELAY_MAX is a maximum), [h] per delay bucket.
+     */
+    fun add(dir: Direction, c: LongArray, h: LongArray) {
+        if (!active) return
+        val o = dir.ordinal * N
+        for (i in 0 until N) {
+            if (c[i] == 0L) continue
+            if (i == DELAY_MAX) cur.accumulateAndGet(o + i, c[i], ::maxOf) else cur.addAndGet(o + i, c[i])
+        }
+        for (b in 0 until HIST) if (h[b] != 0L) hist.addAndGet(dir.ordinal * HIST + b, h[b])
+    }
+
     /** A one-off event to show on the charts, such as "Cut all connections". */
     @Synchronized
     fun mark(label: String, atMs: Long = (System.nanoTime() - startNanos) / 1_000_000) {

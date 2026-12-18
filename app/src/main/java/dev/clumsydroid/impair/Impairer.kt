@@ -84,6 +84,12 @@ object Impairer {
 
     fun hit(fn: Fn) = hits.incrementAndGet(fn.ordinal)
 
+    /** Adds what a pipeline counted since its last flush ([hitCounts] by Fn ordinal). */
+    fun addCounts(dir: Direction, packetCount: Long, hitCounts: LongArray) {
+        if (packetCount != 0L) packets.addAndGet(dir.ordinal, packetCount)
+        for (i in hitCounts.indices) if (hitCounts[i] != 0L) hits.addAndGet(i, hitCounts[i])
+    }
+
     fun resetCounters() {
         for (i in 0 until hits.length()) hits.set(i, 0)
         for (i in 0 until packets.length()) packets.set(i, 0)

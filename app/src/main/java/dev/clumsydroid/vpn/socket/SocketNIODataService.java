@@ -3,6 +3,7 @@ package dev.clumsydroid.vpn.socket;
 import android.util.Log;
 
 
+import dev.clumsydroid.impair.Pipeline;
 import dev.clumsydroid.vpn.Connection;
 import dev.clumsydroid.vpn.TagKt;
 
@@ -36,13 +37,16 @@ public class SocketNIODataService implements Runnable {
 
 	private final SocketChannelReader reader;
 	private final SocketChannelWriter writer;
+	/** Packets to the app: this thread releases them between selects (see Pipeline.drain). */
+	private final Pipeline inbound;
 
 	private volatile boolean shutdown = false;
 
 	
-	public SocketNIODataService(ClientPacketWriter clientPacketWriter) throws IOException {
+	public SocketNIODataService(ClientPacketWriter clientPacketWriter, Pipeline inbound) throws IOException {
 		reader = new SocketChannelReader(clientPacketWriter);
 		writer = new SocketChannelWriter(clientPacketWriter);
+		this.inbound = inbound;
 	}
 
 	@Override
@@ -118,11 +122,18 @@ public class SocketNIODataService implements Runnable {
 
 	private void runTask(){
 		Log.i(TAG, "NIO selector is running...");
-		
+		inbound.attachDriver(() -> { selector.wakeup(); return kotlin.Unit.INSTANCE; });
+
 		while(!shutdown){
+			// Release the inbound packets that are due; sleep until the next one at most.
+			long wait = inbound.drain();
 			try {
 				nioSelectionLock.lockInterruptibly();
-				selector.select();
+				if (wait == 0) {
+					selector.selectNow();
+				} else {
+					selector.select(Math.max(wait, 0)); // 0: until woken
+				}
 			} catch (IOException e) {
 				Log.e(TAG,"Error in Selector.select(): " + e.getMessage());
 				try {
