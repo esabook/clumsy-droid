@@ -8,9 +8,20 @@ Versi Android dari [clumsy](https://jagt.github.io/clumsy/) untuk Windows: beri 
 duplikasi, acak urutan, tamper, reset, dan batasi bandwidth traffic satu aplikasi secara langsung,
 tanpa root, proxy, atau mengubah aplikasi yang diuji.
 
-| Layar utama | Tema terang | Panel melayang | Preset | Skenario |
-|---|---|---|---|---|
-| ![Layar utama, tema gelap](docs/images/main-dark.png) | ![Layar utama, tema terang](docs/images/main-light.png) | ![Panel kontrol melayang di atas Chrome](docs/images/panel.png) | ![Preset jaringan](docs/images/profiles.png) | ![Event dan skenario](docs/images/scenarios.png) |
+<table>
+  <tr>
+    <td align="center" width="50%"><img src="docs/images/main-dark.png" width="280" alt="Layar utama, tema gelap"><br><sub>Layar utama</sub></td>
+    <td align="center" width="50%"><img src="docs/images/main-light.png" width="280" alt="Layar utama, tema terang"><br><sub>Tema terang</sub></td>
+  </tr>
+  <tr>
+    <td align="center" width="50%"><img src="docs/images/panel.png" width="280" alt="Panel kontrol melayang di atas ChatGPT"><br><sub>Panel melayang</sub></td>
+    <td align="center" width="50%"><img src="docs/images/pill.png" width="280" alt="Pill melayang di atas ChatGPT: pause dan buka panel"><br><sub>Pill melayang</sub></td>
+  </tr>
+  <tr>
+    <td align="center" width="50%"><img src="docs/images/profiles.png" width="280" alt="Preset jaringan"><br><sub>Preset</sub></td>
+    <td align="center" width="50%"><img src="docs/images/scenarios.png" width="280" alt="Event dan skenario"><br><sub>Skenario</sub></td>
+  </tr>
+</table>
 
 ## Unduh
 

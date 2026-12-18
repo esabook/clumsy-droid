@@ -8,9 +8,20 @@ An Android take on [clumsy](https://jagt.github.io/clumsy/) for Windows: lag, dr
 duplicate, reorder, tamper, reset and bandwidth-cap the traffic of one app, live, without root,
 proxy or changes to the app under test.
 
-| Main screen | Light theme | Floating panel | Presets | Scenarios |
-|---|---|---|---|---|
-| ![Main screen, dark theme](docs/images/main-dark.png) | ![Main screen, light theme](docs/images/main-light.png) | ![Floating control panel over Chrome](docs/images/panel.png) | ![Network presets](docs/images/profiles.png) | ![Events and scenarios](docs/images/scenarios.png) |
+<table>
+  <tr>
+    <td align="center" width="50%"><img src="docs/images/main-dark.png" width="280" alt="Main screen, dark theme"><br><sub>Main screen</sub></td>
+    <td align="center" width="50%"><img src="docs/images/main-light.png" width="280" alt="Main screen, light theme"><br><sub>Light theme</sub></td>
+  </tr>
+  <tr>
+    <td align="center" width="50%"><img src="docs/images/panel.png" width="280" alt="Floating control panel over ChatGPT"><br><sub>Floating panel</sub></td>
+    <td align="center" width="50%"><img src="docs/images/pill.png" width="280" alt="Floating pill over ChatGPT: pause and open the panel"><br><sub>Floating pill</sub></td>
+  </tr>
+  <tr>
+    <td align="center" width="50%"><img src="docs/images/profiles.png" width="280" alt="Network presets"><br><sub>Presets</sub></td>
+    <td align="center" width="50%"><img src="docs/images/scenarios.png" width="280" alt="Events and scenarios"><br><sub>Scenarios</sub></td>
+  </tr>
+</table>
 
 ## Get it
 
