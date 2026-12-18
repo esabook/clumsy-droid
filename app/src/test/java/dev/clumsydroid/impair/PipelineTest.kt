@@ -98,12 +98,14 @@ class PipelineTest {
     @Test
     fun throttleHoldsThenReleasesTogether() {
         val p = pipeline(Direction.OUTBOUND, only(Fn.THROTTLE).copy(throttleChance = 100.0, throttleFrameMs = 200))
+        val sentAt = elapsed()
         p.submit(tcp(1))
         Thread.sleep(50)
         p.submit(tcp(2))
         waitFor(2)
         assertEquals(listOf(1, 2), ids())
-        assertTrue(delivered.all { it.atMs >= 200 })
+        // Both clocks are whole milliseconds truncated from nanoTime: allow 1 ms of rounding.
+        assertTrue(delivered.all { it.atMs - sentAt >= 199 })
         assertTrue(delivered[1].atMs - delivered[0].atMs < 30)
     }
 
