@@ -95,6 +95,12 @@ sealed interface Filter {
                 .replace("&&", " and ").replace("||", " or ").replace("!", " not ")
                 .split(Regex("\\s+")).filter { it.isNotEmpty() }
 
+        /**
+         * toIntOrNull for ASCII digits only. The JVM's own goes through Character.digit, so
+         * "٤٤٣" (Arabic-Indic) or "４４３" (fullwidth) would read as 443.
+         */
+        private fun String.asciiInt(radix: Int = 10): Int? = if (any { it.code > 0x7F }) null else toIntOrNull(radix)
+
         internal fun u16(b: ByteArray, i: Int) = ((b[i].toInt() and 0xFF) shl 8) or (b[i + 1].toInt() and 0xFF)
         internal fun u32(b: ByteArray, i: Int) = (u16(b, i) shl 16) or u16(b, i + 2)
 
@@ -103,7 +109,7 @@ sealed interface Filter {
             if (parts.size != 4) return null
             val v = ByteArray(4)
             for ((i, p) in parts.withIndex()) {
-                v[i] = (p.toIntOrNull()?.takeIf { it in 0..255 && p.length <= 3 } ?: return null).toByte()
+                v[i] = (p.asciiInt()?.takeIf { it in 0..255 && p.length <= 3 } ?: return null).toByte()
             }
             return v
         }
@@ -123,7 +129,7 @@ sealed interface Filter {
                         out += ((v4[2].toInt() and 0xFF) shl 8) or (v4[3].toInt() and 0xFF)
                     } else {
                         if (g.isEmpty() || g.length > 4) return null
-                        out += g.toIntOrNull(16) ?: return null
+                        out += g.asciiInt(16) ?: return null
                     }
                 }
                 return out
@@ -141,14 +147,14 @@ sealed interface Filter {
             if (s.count { it == '/' } > 1) return null
             val ip = ipv4(addr) ?: ipv6(addr) ?: return null
             val max = ip.size * 8
-            val n = if (bits == null) max else bits.toIntOrNull()?.takeIf { it in 0..max } ?: return null
+            val n = if (bits == null) max else bits.asciiInt()?.takeIf { it in 0..max } ?: return null
             return Cidr(ip, n)
         }
 
         private fun portRange(s: String): Port? {
             val parts = s.split('-')
-            val from = parts[0].toIntOrNull() ?: return null
-            val to = if (parts.size == 1) from else parts.getOrNull(1)?.toIntOrNull() ?: return null
+            val from = parts[0].asciiInt() ?: return null
+            val to = if (parts.size == 1) from else parts.getOrNull(1)?.asciiInt() ?: return null
             if (parts.size > 2 || from !in 0..65535 || to !in from..65535) return null
             return Port(from, to)
         }

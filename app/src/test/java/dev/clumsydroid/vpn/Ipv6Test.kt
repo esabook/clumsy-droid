@@ -140,7 +140,7 @@ class Ipv6Test {
         val info = PacketInfo.parse(pkt)!!
         assertTrue(info.isUdp && info.isV6)
         assertEquals(48, info.payloadOffset)
-        PacketInfo.tamper(pkt, info)
+        PacketInfo.tamper(pkt, info, 0)
         PacketInfo.fixTransportChecksum(pkt, info)
         assertTrue(verifies(pkt, 40, 17))
 

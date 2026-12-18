@@ -64,20 +64,25 @@ class PacketInfo private constructor(
         private fun u16(b: ByteArray, i: Int) = ((b[i].toInt() and 0xFF) shl 8) or (b[i + 1].toInt() and 0xFF)
 
         private val TAMPER_PATTERNS = byteArrayOf(0x64, 0x13, 0x88.toByte(), 0x40, 0x1F, 0xA0.toByte(), 0xAA.toByte(), 0x55)
-        private var patIx = 0
 
-        /** Same bytes and pattern as clumsy's tamper.c: all of a short payload, else the middle quarter. */
-        fun tamper(b: ByteArray, info: PacketInfo) {
+        /**
+         * Same bytes and pattern as clumsy's tamper.c: all of a short payload, else the middle quarter.
+         * [pattern] is where in the pattern to start; returns where the next packet continues. The
+         * caller keeps it, so each pipeline (and a seeded rerun) tampers the same way every time.
+         */
+        fun tamper(b: ByteArray, info: PacketInfo, pattern: Int): Int {
             val off = info.payloadOffset
             val len = info.payloadLen
-            if (len <= 0) return
+            if (len <= 0) return pattern
             val (start, count) = if (len <= 4) off to len else {
                 val q = len / 4
                 (off + len / 2 - q / 2 + 1) to q
             }
+            var ix = pattern
             for (i in start until start + count) {
-                b[i] = (b[i].toInt() xor TAMPER_PATTERNS[patIx++ and 7].toInt()).toByte()
+                b[i] = (b[i].toInt() xor TAMPER_PATTERNS[ix++ and 7].toInt()).toByte()
             }
+            return ix
         }
 
         fun setRst(b: ByteArray, info: PacketInfo) {
