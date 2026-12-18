@@ -6,9 +6,47 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.junit.runners.Parameterized
 import java.util.concurrent.CopyOnWriteArrayList
 
-class PipelineTest {
+/** Every case runs twice: with the pipeline's own thread, and driven from outside as TunThread's inbound is. */
+@RunWith(Parameterized::class)
+class PipelineTest(private val driven: Boolean) {
+
+    /** Stands in for the NIO loop: drains, then sleeps as told until woken. */
+    private class Driver(val p: Pipeline) : Thread("test-driver") {
+        private val mon = Object()
+        private var woken = false
+        @Volatile private var stop = false
+        var wakes = 0
+
+        override fun run() {
+            p.attachDriver { synchronized(mon) { woken = true; wakes++; mon.notifyAll() } }
+            while (!stop) {
+                val w = p.drain()
+                synchronized(mon) {
+                    if (!woken && w != 0L) mon.wait(if (w < 0) 0 else w)
+                    woken = false
+                }
+            }
+        }
+
+        fun halt() {
+            stop = true
+            synchronized(mon) { woken = true; mon.notifyAll() }
+            join(1000)
+        }
+    }
+
+    private val drivers = mutableListOf<Driver>()
+
+    /** A started pipeline in this run's mode. */
+    private fun make(dir: Direction, name: String, sink: (ByteArray) -> Unit): Pipeline =
+        Pipeline(dir, name, driven = driven, sink = sink).also {
+            it.start()
+            if (driven) drivers += Driver(it).apply { start() }
+        }
 
     private class Out(val atMs: Long, val data: ByteArray)
 
@@ -20,12 +58,13 @@ class PipelineTest {
 
     private fun pipeline(dir: Direction, cfg: ClumsyConfig): Pipeline {
         Impairer.config = cfg
-        return Pipeline(dir, "test") { delivered.add(Out(elapsed(), it)) }.also { it.start(); pipeline = it }
+        return make(dir, "test") { delivered.add(Out(elapsed(), it)) }.also { pipeline = it }
     }
 
     @After
     fun tearDown() {
         pipeline?.stop()
+        drivers.forEach { it.halt() }
         Impairer.config = ClumsyConfig()
     }
 
@@ -70,7 +109,7 @@ class PipelineTest {
     fun dropRemovesOutboundAndUdp() {
         val p = pipeline(Direction.INBOUND, only(Fn.DROP).copy(dropChance = 100.0))
         p.submit(udp(1))
-        val q = Pipeline(Direction.OUTBOUND, "out") { delivered.add(Out(elapsed(), it)) }.apply { start() }
+        val q = make(Direction.OUTBOUND, "out") { delivered.add(Out(elapsed(), it)) }
         q.submit(tcp(2))
         Thread.sleep(300)
         q.stop()
@@ -160,6 +199,29 @@ class PipelineTest {
     }
 
     @Test
+    fun countsReachImpairerWithoutTraffic() {
+        Impairer.resetCounters()
+        val p = pipeline(Direction.INBOUND, only(Fn.DUPLICATE).copy(dupChance = 100.0, dupCount = 2))
+        (1..5).forEach { p.submit(tcp(it)) }
+        waitFor(10)
+        // Counted locally, handed over within FLUSH_MS even though nothing else arrives.
+        val end = System.currentTimeMillis() + 1000
+        while (Impairer.packets.get(Direction.INBOUND.ordinal) < 5 && System.currentTimeMillis() < end) Thread.sleep(10)
+        assertEquals(5, Impairer.packets.get(Direction.INBOUND.ordinal))
+        assertEquals(5, Impairer.hits.get(Fn.DUPLICATE.ordinal))
+    }
+
+    @Test
+    fun submitFromAnotherThreadWakesASleepingDriver() {
+        val p = pipeline(Direction.INBOUND, ClumsyConfig())
+        Thread.sleep(150) // driver idle, asleep with no deadline
+        val sentAt = elapsed()
+        Thread { p.submit(tcp(1)) }.apply { start(); join() }
+        waitFor(1)
+        assertTrue("delivered after ${delivered.single().atMs - sentAt} ms", delivered.single().atMs - sentAt < 50)
+    }
+
+    @Test
     fun resetSetsRstFlag() {
         val p = pipeline(Direction.INBOUND, only(Fn.RESET).copy(resetChance = 100.0))
         p.submit(tcp(1))
@@ -242,6 +304,10 @@ class PipelineTest {
     }
 
     companion object {
+        @JvmStatic
+        @Parameterized.Parameters(name = "driven={0}")
+        fun modes() = listOf(false, true)
+
         private const val PAYLOAD_AT = 40 // first payload byte carries the packet id
 
         fun tcp(id: Int, payloadLen: Int = 8): ByteArray = ipv4(6, 20, payloadLen, id).also {

@@ -28,9 +28,10 @@ class TunThread(tun: ParcelFileDescriptor) : Thread("clumsy-tun") {
     private val tunIn = FileInputStream(tun.fileDescriptor).channel
     private val tunOut = FileOutputStream(tun.fileDescriptor)
 
-    private val inbound = Pipeline(Direction.INBOUND, "in") { Capture.record(it); tunOut.write(it) }
+    // Driven by the NIO thread, which produces most inbound packets: no hand-off between threads.
+    private val inbound = Pipeline(Direction.INBOUND, "in", driven = true) { Capture.record(it); tunOut.write(it) }
     private val writer = ClientPacketWriter(inbound)
-    private val nio = SocketNIODataService(writer)
+    private val nio = SocketNIODataService(writer, inbound)
     private val nioThread = Thread(nio, "clumsy-nio")
     private val handler = ConnectionHandler(ConnectionManager.instance, nio, writer)
     private val outbound = Pipeline(Direction.OUTBOUND, "out") { handler.handlePacket(ByteBuffer.wrap(it)) }
