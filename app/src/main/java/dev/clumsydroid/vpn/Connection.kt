@@ -23,8 +23,14 @@ class Connection(
     var channel: AbstractSelectableChannel? = null
     var selectionKey: SelectionKey? = null
 
-    //接收用于存储来自远程主机的数据的缓冲器
-    private val receivingStream: ByteArrayOutputStream = ByteArrayOutputStream()
+    /**
+     * Data from the remote host not yet sent to the app: received[receivedStart until receivedEnd].
+     * Taking a segment moves receivedStart, so cutting a read into MSS-sized segments copies each
+     * byte once (the ByteArrayOutputStream this replaces copied the whole rest per segment).
+     */
+    private var received = ByteArray(0)
+    private var receivedStart = 0
+    private var receivedEnd = 0
 
     //发送缓冲区，用于存储要从vpn客户端发送到目标主机的数据
     private val sendingStream: ByteArrayOutputStream = ByteArrayOutputStream()
@@ -101,27 +107,30 @@ class Connection(
     }
 
     @Synchronized
-    fun addReceivedData(data: ByteArray?) {
-        try {
-            receivingStream.write(data)
-        } catch (e: IOException) {
-            Log.e(TAG, e.toString())
+    fun addReceivedData(data: ByteArray, offset: Int = 0, length: Int = data.size) {
+        if (length <= 0) return
+        val pending = receivedEnd - receivedStart
+        if (receivedEnd + length > received.size) {
+            // Move what is pending to the front, growing only if that is not enough.
+            val target = if (pending + length > received.size) ByteArray(maxOf(received.size * 2, pending + length)) else received
+            System.arraycopy(received, receivedStart, target, 0, pending)
+            received = target
+            receivedStart = 0
+            receivedEnd = pending
         }
+        System.arraycopy(data, offset, received, receivedEnd, length)
+        receivedEnd += length
     }
 
-    /**
-     * 获取缓冲区中接收到的所有数据并清空它。
-     */
+    /** Takes up to [maxSize] bytes of received data, oldest first; empty when there is none. */
     @Synchronized
-    fun getReceivedData(maxSize: Int): ByteArray? {
-        var data = receivingStream.toByteArray()
-        receivingStream.reset()
-        if (data.size > maxSize) {
-            val small = ByteArray(maxSize)
-            System.arraycopy(data, 0, small, 0, maxSize)
-            val len = data.size - maxSize
-            receivingStream.write(data, maxSize, len)
-            data = small
+    fun getReceivedData(maxSize: Int): ByteArray {
+        val n = minOf(maxSize, receivedEnd - receivedStart)
+        val data = received.copyOfRange(receivedStart, receivedStart + n)
+        receivedStart += n
+        if (receivedStart == receivedEnd) {
+            receivedStart = 0
+            receivedEnd = 0
         }
         return data
     }
@@ -129,9 +138,8 @@ class Connection(
     /**
      * buffer has more data for vpn client
      */
-    fun hasReceivedData(): Boolean {
-        return receivingStream.size() > 0
-    }
+    @Synchronized
+    fun hasReceivedData(): Boolean = receivedEnd > receivedStart
 
     fun hasDataToSend(): Boolean {
         return sendingStream.size() > 0
