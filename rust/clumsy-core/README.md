@@ -1,0 +1,66 @@
+# clumsy-core (spike)
+
+Clumsy's packet path in Rust, next to the Kotlin app and **not wired into it**. Here to learn
+Rust on real code and to measure whether moving the data plane to native is worth it.
+
+| Rust | Ported from | Kotlin design → Rust design |
+|---|---|---|
+| `packet.rs` | `impair/Packets.kt` | offsets over `&[u8]`; `parse` returns `Option` |
+| `filter.rs` | `impair/Filter.kt` | `sealed interface` → `enum`; exceptions → `Result` |
+| `hosts.rs` | `object Hosts` | global + locks → a struct owned by one thread |
+| `random.rs` | `java.util.Random` | bit-exact, so a seed replays the same run |
+| `pipeline.rs` | `impair/Pipeline.kt` | thread + lock + wall clock → `submit`/`poll`/`next_deadline` state machine |
+| `engine.rs` | `vpn/TunThread.kt` | 3 threads → 1 thread, `poll(2)` on TUN fd + eventfd |
+
+What crosses JNI is control only (`Engine`: `update`, `set_paused`, `reseed`, `snapshot`,
+`stop`, plus `filter_check`/`filter_normalize`), never a packet: Kotlin hands over the TUN fd
+(`ParcelFileDescriptor.detachFd()`) and the loop reads and writes it itself.
+
+**Not ported:** the TCP/UDP termination (`ConnectionHandler.kt` and friends), so there is no
+`start(fd)` for the app yet. `engine::Network` is where it goes; tests use a reflector.
+
+## Run
+
+```sh
+cargo test                                   # unit + end-to-end loop + differential corpus
+cargo run --release --example bench          # per-packet cost; compare with BenchTest.kt
+
+# Kotlin answers the corpus is checked against (regenerate after changing Filter/Packets):
+CORPUS_OUT=$PWD/rust/clumsy-core/tests/corpus ./gradlew :app:testDebugUnitTest --tests '*RustCorpusTest'
+
+# arm64 library and Kotlin bindings
+cargo ndk -t arm64-v8a build --release
+cargo build --lib && cargo run --features bindgen --bin uniffi-bindgen -- \
+  generate --library target/debug/libclumsy_core.so --language kotlin --out-dir <dir>
+```
+
+Bindings are generated from the debug build: `strip = true` removes the UniFFI metadata.
+
+## Findings so far (2026-12-19)
+
+- **Parity:** 24,013 checks against the Kotlin code agree (filter parse/check/normalize/match,
+  packet parse, remote end, checksums, SNI, `java.util.Random`), no cases skipped.
+- **Kotlin fixed along the way** (found by porting and by the corpus):
+  - `Pipeline.afterLag` made duplicates from `e.data` after copy 0 had been tampered in place,
+    so copies 2..n were tampered twice. Now each copy starts from the bytes as they arrived.
+  - `PacketInfo.tamper`'s pattern index was a global shared by both pipeline threads; each
+    pipeline now keeps its own.
+  - Filter numbers went through `toIntOrNull`, which on the JVM takes any script's digits
+    (`port ٤٤٣` was port 443). ASCII only now, as in Rust.
+- **Size (arm64, stripped):** 433 KB. A Rust lib with nothing in it is already 333 KB (std);
+  UniFFI adds ~3 KB, this code ~95 KB. UniFFI's Kotlin side needs JNA (its own `.so` + jar).
+- **Speed, per packet** (same workload: `examples/bench.rs` and `PacketBench` in BenchTest.kt):
+
+  | | filter (remote end + match) | checksum, 1400 B |
+  |---|---|---|
+  | Phone, Rust native (MT6899, core 7) | 30 ns | 153 ns |
+  | Phone, Kotlin on ART (JIT, and AOT `speed`) | 105–125 ns | 1200 ns |
+  | Host, Rust | 21 ns | 189 ns |
+  | Host, Kotlin on HotSpot | 20 ns | 845 ns |
+
+  HotSpot hides the Kotlin filter's allocations (`Packet`, the copied address, `ByteBuffer.wrap`)
+  with escape analysis; ART allocates them. Only phone numbers count.
+  `opt-level = "z"` saved 5 KB and cost 1.7× on checksums, so the profile uses 3.
+
+Phone runs: `cargo ndk -t arm64-v8a build --release --example bench`, push, `taskset 80`;
+Kotlin: d8 the `impair` classes + `PacketBench` + kotlin-stdlib, `dalvikvm -cp … PacketBench`.
