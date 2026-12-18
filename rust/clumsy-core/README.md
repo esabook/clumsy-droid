@@ -64,3 +64,27 @@ Bindings are generated from the debug build: `strip = true` removes the UniFFI m
 
 Phone runs: `cargo ndk -t arm64-v8a build --release --example bench`, push, `taskset 80`;
 Kotlin: d8 the `impair` classes + `PacketBench` + kotlin-stdlib, `dalvikvm -cp … PacketBench`.
+
+## The whole Kotlin path on the phone (option C, 2026-12-19)
+
+Release build (R8, AOT `speed-profile`), VPN targeting `com.android.shell`, which downloads
+200 MB over the LAN with `examples/fetch.rs` (~170k packets). CPU of the app's threads from
+`/proc/<pid>/task/*/stat`, before and after; profiles with `simpleperf` on a profileable build.
+
+| | CPU per MB | GC thread |
+|---|---|---|
+| Before | 234 ms (243 with lag 20 ms) | 5.4 s |
+| After fixing `Connection`'s receive buffer | 201 ms (220 with lag 20 ms) | 1.0 s |
+
+That is ~240 µs of CPU per packet: filter and pipeline logic (~0.1 µs) do not matter.
+After the fix, where it goes (simpleperf, share of the app's CPU):
+
+- **Syscalls 52%**: `write` to the TUN 22% (the kernel runs the app's TCP receive inside it),
+  `read` 10%, `futex` 11% (four threads handing packets to each other through locks).
+- **ART 25%**: allocation, monitors, `invokePolymorphic` (VarHandle-backed atomics counted
+  per packet), some code still in the interpreter.
+- **Compiled app and framework code ~19%**.
+
+A Rust engine pays the TUN and socket syscalls too. It would remove the futex hand-offs and
+most of the ART share: an estimated ~2× less CPU per MB, not 10×, and only once the TCP/UDP
+termination is ported.
