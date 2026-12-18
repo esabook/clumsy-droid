@@ -1,0 +1,5 @@
+• Skenario: ulangi 1–99 kali, nilai custom per langkah, ubah urutan dan edit langkah, total waktu
+• Pause membekukan hitung mundur skenario; NEXT melewati langkah; RUN AGAIN mengulang run
+• Acak dengan seed: seed yang sama mengulang keputusan drop dan jitter yang sama
+• Report HTML untuk setiap sesi: delay, throughput, dan paket hilang per fase
+• Ambil capture dan report lewat adb, termasuk build release

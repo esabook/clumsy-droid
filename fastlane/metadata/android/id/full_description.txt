@@ -6,7 +6,7 @@ Ini versi Android dari clumsy untuk Windows. Dengan VpnService Android, Clumsy m
 <ul>
 <li>Lag (dengan jitter), drop, throttle, duplicate, out of order, tamper, TCP reset dan batas bandwidth, masing-masing untuk arah masuk, keluar, atau keduanya</li>
 <li>Preset jaringan: 2G, EDGE, 3G, 4G, 5G, Wi-Fi lemah atau padat, satelit, offline</li>
-<li>Event dan skenario berwaktu: offline 10 detik, putus semua koneksi, naik lift, kereta lewat terowongan, pindah Wi-Fi ke seluler, atau skenario buatan sendiri langkah demi langkah</li>
+<li>Event dan skenario berwaktu: offline 10 detik, putus semua koneksi, naik lift, kereta lewat terowongan, pindah Wi-Fi ke seluler, atau skenario buatan sendiri: langkah dengan preset atau nilai custom, diulang hingga 99 kali, dengan seed untuk mengulang run</li>
 <li>Target satu aplikasi, hingga lima, atau semua aplikasi; sisa ponsel tidak terpengaruh</li>
 <li>Filter berdasarkan protokol, port, alamat IP, atau nama host, misalnya <i>tcp 443 and not host cdn.example.com</i></li>
 <li>TCP, UDP (game, QUIC) dan ping ICMP, IPv4 dan IPv6, plus mode IPv4 saja</li>

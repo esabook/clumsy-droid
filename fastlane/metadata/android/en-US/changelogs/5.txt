@@ -1,0 +1,5 @@
+• Scenarios: repeat 1–99 times, custom step values, reorder and edit steps, total time
+• Pause freezes the scenario countdown; NEXT skips a step; RUN AGAIN repeats a run
+• Seeded randomness: the same seed repeats the same drop and jitter decisions
+• An HTML report for every session: delay, throughput and loss per phase
+• Pull captures and reports over adb, release builds included

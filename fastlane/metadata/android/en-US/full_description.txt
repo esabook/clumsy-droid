@@ -6,7 +6,7 @@ It is an Android take on clumsy for Windows. Using Android's VpnService, Clumsy 
 <ul>
 <li>Lag (with jitter), drop, throttle, duplicate, out of order, tamper, TCP reset and bandwidth limit, each for incoming, outgoing or both directions</li>
 <li>Network presets: 2G, EDGE, 3G, 4G, 5G, weak or congested Wi-Fi, satellite, offline</li>
-<li>Events and timed scenarios: offline for 10 s, cut all connections, elevator ride, train through a tunnel, Wi-Fi to mobile handover, or your own step-by-step scenario</li>
+<li>Events and timed scenarios: offline for 10 s, cut all connections, elevator ride, train through a tunnel, Wi-Fi to mobile handover, or your own scenario: steps with presets or custom values, repeated up to 99 times, with a seed to repeat a run</li>
 <li>Target one app, up to five, or all apps; the rest of the phone is untouched</li>
 <li>Filter by protocol, port, IP address or host name, e.g. <i>tcp 443 and not host cdn.example.com</i></li>
 <li>TCP, UDP (games, QUIC) and ICMP ping, IPv4 and IPv6, plus an IPv4-only mode</li>
