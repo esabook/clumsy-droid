@@ -23,7 +23,7 @@ proxy or changes to the app under test.
 ## Docs
 
 - [Install & build](docs/install.md)
-- [Manual](docs/manual.md): terms, every function, presets, scenarios, capture, notification & panel
+- [Manual](docs/manual.md): terms, every function, presets, scenarios, capture, reports, notification & panel
 - [Filter syntax](docs/filter.md)
 - [AI agents & adb control](docs/automation.md)
 - [FAQ](docs/faq.md)

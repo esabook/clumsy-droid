@@ -38,7 +38,13 @@
             </intent-filter>
         </activity>
 
-        <!-- Sharing recorded captures (CapturesPage). -->
+        <!-- A saved HTML report (Traffic tab), in a WebView. -->
+        <activity
+            android:name=".ReportActivity"
+            android:exported="false"
+            android:theme="@style/Theme.ClumsyDroid.Report" />
+
+        <!-- Sharing recorded captures and reports (CapturesPage). -->
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.files"

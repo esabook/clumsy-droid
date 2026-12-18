@@ -1,3 +1,7 @@
 <resources>
     <style name="Theme.ClumsyDroid" parent="android:Theme.Material.Light.NoActionBar" />
+    <!-- The report viewer: light or dark with the system, so the page's prefers-color-scheme follows. -->
+    <style name="Theme.ClumsyDroid.Report" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#ffffff</item>
+    </style>
 </resources>

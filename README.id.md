@@ -23,7 +23,7 @@ tanpa root, proxy, atau mengubah aplikasi yang diuji.
 ## Dokumentasi
 
 - [Build & install](docs/install.id.md)
-- [Manual](docs/manual.id.md): istilah, semua fungsi, preset, skenario, rekam paket, notifikasi & panel
+- [Manual](docs/manual.id.md): istilah, semua fungsi, preset, skenario, rekam paket, report, notifikasi & panel
 - [Sintaks filter](docs/filter.id.md)
 - [AI agent & kontrol adb](docs/automation.id.md)
 - [FAQ](docs/faq.id.md)

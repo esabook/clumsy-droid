@@ -20,7 +20,7 @@
 
 ## Pemakaian (layar)
 
-Bar bawah punya tiga tab: **Clumsy** (siput, kontrol di bawah ini), **Traffic** (rekaman paket),
+Bar bawah punya tiga tab: **Clumsy** (siput, kontrol di bawah ini), **Traffic** (rekaman paket dan report),
 dan **Profiles** (preset, profil tersimpan, event, skenario, serta export/import setup).
 
 1. **Target**: ketuk untuk membuka daftar aplikasi layar penuh (cari berdasarkan nama atau package;
@@ -97,6 +97,30 @@ Wireshark): ● mulai, ■ berhenti, dan tombol daftar membuka rekaman tersimpan
 SHARE atau DELETE (ketuk dua kali). Paket keluar direkam seperti yang dikirim aplikasi, paket masuk
 seperti yang diterima aplikasi, jadi rekaman menunjukkan jaringan yang dialami aplikasi; maksimal
 100 MB per file.
+
+**Report**
+
+Setiap sesi, dari Start sampai Stop, diukur tiap detik dan disimpan sebagai report HTML saat VPN
+berhenti; daftarnya ada di bagian **Reports** pada tab **Traffic**. Ketuk satu untuk OPEN (di
+aplikasi), SHARE (sebagai file `.html` yang bisa dibuka di browser mana pun, offline), atau DELETE
+(ketuk dua kali). 50 report terakhir disimpan.
+
+Isi report:
+
+- **Summary** per arah: jumlah paket, data terkirim, throughput rata-rata, paket hilang, dan delay
+  yang ditambahkan Clumsy (rata-rata, median, persentil ke-95, maksimum).
+- **Over time**: grafik delay tambahan, throughput, dan paket hilang, dengan fase yang berlaku
+  sebagai pita di atas (preset, profil tersimpan, pengaturan custom, langkah skenario, atau
+  *Paused*) dan event seperti *Cut all connections* sebagai garis putus-putus. Sentuh atau arahkan
+  kursor ke grafik untuk melihat nilainya.
+- **Phases**: setiap bagian sesi beserta pengaturannya dan delay, loss, serta throughput-nya sendiri,
+  sehingga langkah-langkah skenario bisa dibandingkan.
+- **Functions**: berapa paket yang dikenai tiap fungsi, plus semua sampel dalam bentuk tabel.
+
+*Delay added* adalah lama paket berada di dalam Clumsy (lag, throttle, antrean bandwidth, dan jeda
+retransmit paket TCP masuk yang "hilang"), bukan waktu pulang-pergi ke server. TCP masuk tidak
+pernah dibuang (lihat [Perbedaan dari clumsy](how-it-works.id.md#perbedaan-dari-clumsy)), jadi saat
+*Offline* ia tampil sebagai delay panjang, bukan loss. Sesi tanpa paket sama sekali tidak menghasilkan report.
 
 **Indikator**
 

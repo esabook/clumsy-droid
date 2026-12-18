@@ -11,6 +11,7 @@ It is an Android take on clumsy for Windows. Using Android's VpnService, Clumsy 
 <li>Filter by protocol, port, IP address or host name, e.g. <i>tcp 443 and not host cdn.example.com</i></li>
 <li>TCP, UDP (games, QUIC) and ICMP ping, IPv4 and IPv6, plus an IPv4-only mode</li>
 <li>Floating control panel over the app under test, notification and Quick Settings tile; pause and resume without dropping connections</li>
+<li>An HTML report for every session: delay, throughput and loss over time, per phase</li>
 <li>Packet capture to .pcap for Wireshark</li>
 <li>Scriptable over adb, for test scripts and AI agents</li>
 </ul>

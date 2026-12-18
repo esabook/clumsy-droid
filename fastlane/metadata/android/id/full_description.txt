@@ -11,6 +11,7 @@ Ini versi Android dari clumsy untuk Windows. Dengan VpnService Android, Clumsy m
 <li>Filter berdasarkan protokol, port, alamat IP, atau nama host, misalnya <i>tcp 443 and not host cdn.example.com</i></li>
 <li>TCP, UDP (game, QUIC) dan ping ICMP, IPv4 dan IPv6, plus mode IPv4 saja</li>
 <li>Panel kontrol melayang di atas aplikasi yang diuji, notifikasi dan tile Quick Settings; pause dan resume tanpa memutus koneksi</li>
+<li>Report HTML untuk setiap sesi: delay, throughput, dan paket hilang dari waktu ke waktu, per fase</li>
 <li>Rekam paket ke .pcap untuk Wireshark</li>
 <li>Bisa dikendalikan lewat adb, untuk skrip uji dan AI agent</li>
 </ul>

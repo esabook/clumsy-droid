@@ -20,7 +20,7 @@
 ## Using the app
 
 The bottom bar has three tabs: **Clumsy** (snail, the controls below), **Traffic** (packet
-captures) and **Profiles** (presets, saved profiles, events, scenarios and setup export/import).
+captures and reports) and **Profiles** (presets, saved profiles, events, scenarios and setup export/import).
 
 1. **Target**: tap to open a full-screen app list (search by name or package; system apps are
    tagged SYSTEM). Tick up to 5 apps, or choose *All apps*; DONE or BACK keeps the choice. A sixth
@@ -95,6 +95,29 @@ The **CAPTURE** row records the target app's packets to a `.pcap` file (raw IP, 
 Wireshark): ● starts, ■ stops, and the list key opens the saved captures (the **Traffic** tab). Tap a capture for SHARE
 or DELETE (tapped twice). Outgoing packets are recorded as the app sent them and incoming ones as it
 received them, so a capture shows the network the app experienced; up to 100 MB per file.
+
+**Reports**
+
+Every session, from Start to Stop, is measured once per second and saved as an HTML report when the
+VPN stops; it is listed under **Reports** in the **Traffic** tab. Tap one for OPEN (in the app),
+SHARE (as an `.html` file that opens in any browser, offline) or DELETE (tapped twice). The last 50
+are kept.
+
+A report holds:
+
+- **Summary** per direction: packets, data delivered, average throughput, packets lost, and the
+  delay Clumsy added (average, median, 95th percentile, maximum).
+- **Over time**: charts of added delay, throughput and loss, with the phase in force as a band on
+  top (preset, saved profile, custom settings, scenario step or *Paused*) and events such as *Cut
+  all connections* as dashed lines. Hover or touch a chart for the values.
+- **Phases**: each stretch of the session with its settings and its own delay, loss and throughput,
+  so the steps of a scenario can be compared side by side.
+- **Functions**: how many packets each function acted on, and every sample as a table.
+
+*Delay added* is the time a packet spent inside Clumsy (lag, throttle, the bandwidth queue, and the
+retransmit delay of a lost incoming TCP packet), not the round trip to the server. Incoming TCP is
+never discarded (see [Differences from clumsy](how-it-works.md#differences-from-clumsy)), so during
+*Offline* it shows as long delay rather than loss. A session that carried no packet gives no report.
 
 **Indicators**
 

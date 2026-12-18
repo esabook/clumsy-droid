@@ -221,7 +221,7 @@ fun HwKey(
     }
 }
 
-enum class HwIcon { PAUSE, PLAY, STOP, CLOSE, LIST, HELP, REC, TRASH, SHARE }
+enum class HwIcon { PAUSE, PLAY, STOP, CLOSE, LIST, HELP, REC, TRASH, SHARE, VIEW }
 
 private fun svgPaths(vararg d: String) = d.map { androidx.compose.ui.graphics.vector.PathParser().parsePathString(it).toPath() }
 
@@ -232,6 +232,11 @@ private val TRASH_PATHS by lazy {
 private val SHARE_PATHS by lazy {
     svgPaths("M21 5a3 3 0 1 1-6 0a3 3 0 1 1 6 0", "M9 12a3 3 0 1 1-6 0a3 3 0 1 1 6 0",
         "M21 19a3 3 0 1 1-6 0a3 3 0 1 1 6 0", "M8.59 13.51L15.42 17.49", "M15.41 6.51L8.59 10.49")
+}
+
+private val VIEW_PATHS by lazy {
+    svgPaths("M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0",
+        "M15 12a3 3 0 1 1-6 0a3 3 0 1 1 6 0")
 }
 
 /** Small glyphs drawn on canvas, so no icon library is needed. */
@@ -266,13 +271,14 @@ fun HwGlyph(icon: HwIcon, color: Color, size: Dp = 12.dp) {
                 drawLine(color, Offset(w * 0.08f, y), Offset(w * 0.92f, y), stroke,
                     androidx.compose.ui.graphics.StrokeCap.Round)
             }
-            // Lucide "trash" and "share-2" (24-unit outlines), scaled to the glyph.
-            HwIcon.TRASH, HwIcon.SHARE -> {
+            // Lucide "trash", "share-2" and "eye" (24-unit outlines), scaled to the glyph.
+            HwIcon.TRASH, HwIcon.SHARE, HwIcon.VIEW -> {
                 val k = w / 24f
                 scale(k, k, pivot = Offset.Zero) {
                     val st = androidx.compose.ui.graphics.drawscope.Stroke(2.4f,
                         cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round)
-                    for (path in if (icon == HwIcon.TRASH) TRASH_PATHS else SHARE_PATHS) drawPath(path, color, style = st)
+                    val paths = when (icon) { HwIcon.TRASH -> TRASH_PATHS; HwIcon.SHARE -> SHARE_PATHS; else -> VIEW_PATHS }
+                    for (path in paths) drawPath(path, color, style = st)
                 }
             }
             HwIcon.CLOSE -> {
@@ -332,7 +338,7 @@ fun ConfirmKey(
 }
 
 /** Outline icons (Lucide) read better a little larger than the filled glyphs. */
-val HwIcon.outline: Boolean get() = this == HwIcon.TRASH || this == HwIcon.SHARE
+val HwIcon.outline: Boolean get() = this == HwIcon.TRASH || this == HwIcon.SHARE || this == HwIcon.VIEW
 
 /** A key with an icon and a label, e.g. SHARE. */
 @Composable

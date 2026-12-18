@@ -9,7 +9,6 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.provider.Settings as SystemSettings
 import dev.clumsydroid.impair.Capture
-import dev.clumsydroid.impair.Fn
 import dev.clumsydroid.impair.ScenarioRunner
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -30,6 +29,9 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import dev.clumsydroid.impair.Impairer
+import dev.clumsydroid.impair.Report
+import dev.clumsydroid.impair.ReportFiles
+import dev.clumsydroid.impair.describe
 import dev.clumsydroid.vpn.TunThread
 import dev.clumsydroid.vpn.socket.ProtectSocket
 import dev.clumsydroid.vpn.socket.ProtectSocketHolder
@@ -74,7 +76,7 @@ class ClumsyVpnService : VpnService(), ProtectSocket {
         private var tunnel: TunThread? = null
 
         /** Resets every open connection of the target app, as when the device changes network. */
-        fun cutAll(): Boolean = tunnel?.let { it.cutAll(); true } ?: false
+        fun cutAll(): Boolean = tunnel?.let { it.cutAll(); Report.mark("Cut all connections"); true } ?: false
 
         /** [targets] empty means every app except clumsy-droid. Call after VpnService.prepare(). */
         fun start(context: Context, targets: List<String>) {
@@ -174,6 +176,7 @@ class ClumsyVpnService : VpnService(), ProtectSocket {
         }
         tun = fd
         Impairer.resetCounters()
+        Report.start(reportMeta(targets))
         dev.clumsydroid.impair.Hosts.clear()
         Log.i(TAG, "tunnel up, network IPv6: $ipv6")
         thread = TunThread(fd).also { it.ipv6Upstream = ipv6; it.start() }
@@ -234,18 +237,7 @@ class ClumsyVpnService : VpnService(), ProtectSocket {
             names.size <= 2 -> names.joinToString(", ")
             else -> "${names[0]}, ${names[1]} +${names.size - 2}"
         }
-        val active = Fn.entries.filter { cfg.sw(it).enabled }.joinToString(" · ") { fn ->
-            val sw = cfg.sw(fn)
-            val dir = when {
-                sw.inbound && sw.outbound -> ""
-                sw.inbound -> " in"
-                sw.outbound -> " out"
-                else -> " (no direction)"
-            }
-            summary(fn, cfg) + dir
-        }.ifEmpty { "No function on" }.let { fns ->
-            dev.clumsydroid.impair.NetProfiles.match(cfg)?.takeIf { it.key != "off" }?.let { "${it.name} · $fns" } ?: fns
-        }
+        val active = cfg.describe()
         val scope = if (cfg.filter.isEmpty()) "" else "\nFilter: ${cfg.filter}"
         val scenario = ScenarioRunner.state.value
         val rec = if (Capture.state.value != null) " · ● REC" else ""
@@ -287,22 +279,8 @@ class ClumsyVpnService : VpnService(), ProtectSocket {
             .build()
     }
 
-    private fun summary(fn: Fn, c: dev.clumsydroid.impair.ClumsyConfig): String {
-        fun pct(v: Double) = if (v % 1.0 == 0.0) "${v.toInt()}%" else "%.1f%%".format(v)
-        return when (fn) {
-            Fn.LAG -> "Lag ${c.lagMs}" + (if (c.lagJitterMs > 0) "±${c.lagJitterMs}" else "") + "ms"
-            Fn.DROP -> "Drop ${pct(c.dropChance)}"
-            Fn.THROTTLE -> "Throttle ${c.throttleFrameMs}ms ${pct(c.throttleChance)}"
-            Fn.DUPLICATE -> "Dup ${c.dupCount}× ${pct(c.dupChance)}"
-            Fn.OOD -> "OOD ${pct(c.oodChance)}"
-            Fn.TAMPER -> "Tamper ${pct(c.tamperChance)}"
-            Fn.RESET -> "RST ${pct(c.resetChance)}"
-            Fn.BANDWIDTH -> if (c.bandwidthKBps == c.bandwidthUpKBps) "BW ${c.bandwidthKBps}KB/s"
-                else "BW ↓${c.bandwidthKBps} ↑${c.bandwidthUpKBps}KB/s"
-        }
-    }
-
     private fun stopTunnel() {
+        Report.stop()?.let { ReportFiles.saveAsync(filesDir, it) }
         unwatchNetwork()
         ScenarioRunner.cancel()
         Capture.stop()
@@ -316,6 +294,18 @@ class ClumsyVpnService : VpnService(), ProtectSocket {
         tun = null
         _running.value = false
     }
+
+    private fun reportMeta(targets: List<String>) = Report.Meta(
+        startedAt = System.currentTimeMillis(),
+        targets = targets.map { pkg ->
+            val label = try { packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString() }
+            catch (_: Exception) { pkg }
+            label to pkg
+        },
+        device = listOf(Build.MANUFACTURER.replaceFirstChar { it.uppercase() }, Build.MODEL).distinct().joinToString(" "),
+        android = Build.VERSION.RELEASE,
+        appVersion = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "?" } catch (_: Exception) { "?" },
+    )
 
     private fun underlyingDns(): List<java.net.InetAddress> {
         return try {

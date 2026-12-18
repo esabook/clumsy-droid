@@ -77,7 +77,7 @@ object Control {
                         var err: String? = null
                         val steps = dev.clumsydroid.impair.Scenarios.parseSteps(stepsText) { err = it }
                             ?: return fail("steps: $err")
-                        dev.clumsydroid.impair.ScenarioRunner.start(args["name"] ?: "Custom", steps)
+                        dev.clumsydroid.impair.ScenarioRunner.start(args["name"] ?: "Steps", steps)
                     }
                     else -> return fail("scenario needs scenario=<key> or steps=<profile>:<seconds>,...")
                 }

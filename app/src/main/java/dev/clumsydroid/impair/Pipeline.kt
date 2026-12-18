@@ -27,6 +27,8 @@ class Pipeline(
         var releaseAt: Long,
         var seq: Long,
         var lagged: Boolean,
+        /** When the packet entered the pipeline, for the report's delay. */
+        val born: Long,
     )
 
     private val lock = Object()
@@ -57,12 +59,14 @@ class Pipeline(
     fun submit(data: ByteArray) {
         if (!running) return
         Impairer.packets.incrementAndGet(dir.ordinal)
+        Report.offered(dir, data.size)
         Hosts.observe(data, dir)
         val cfg = Impairer.effective
         if (cfg.anyEnabled && !Impairer.inScope(cfg, data, dir)) {
             // Outside the filter: straight to the sink, still through the worker so delivery stays serial.
             synchronized(lock) {
-                queue.add(Entry(data, now(), nextSeq++, lagged = true))
+                val t = now()
+                queue.add(Entry(data, t, nextSeq++, lagged = true, born = t))
                 lock.notifyAll()
             }
             return
@@ -70,7 +74,8 @@ class Pipeline(
         val lag = cfg.sw(Fn.LAG).appliesTo(dir) && (cfg.lagMs > 0 || cfg.lagJitterMs > 0)
         if (lag) Impairer.hit(Fn.LAG)
         synchronized(lock) {
-            var at = now()
+            val born = now()
+            var at = born
             if (lag) {
                 val j = cfg.lagJitterMs
                 val delay = if (j > 0) cfg.lagMs + ThreadLocalRandom.current().nextInt(-j, j + 1) else cfg.lagMs
@@ -78,7 +83,7 @@ class Pipeline(
                 at = maxOf(at + delay.coerceAtLeast(0), lagLast)
                 lagLast = at
             }
-            queue.add(Entry(data, at, nextSeq++, lagged = false))
+            queue.add(Entry(data, at, nextSeq++, lagged = false, born = born))
             lock.notifyAll()
         }
     }
@@ -108,6 +113,7 @@ class Pipeline(
             val e = out ?: continue
             try {
                 sink(e.data)
+                Report.sent(dir, e.data.size, now() - e.born)
             } catch (t: Throwable) {
                 Log.w("Pipeline", "$dir sink failed: ${t.message}")
             }
@@ -125,7 +131,7 @@ class Pipeline(
         // Drop
         if (cfg.sw(Fn.DROP).appliesTo(dir) && chance(cfg.dropChance)) {
             Impairer.hit(Fn.DROP)
-            if (!retransmits) return
+            if (!retransmits) { Report.dropped(dir); return }
             at += retransmitDelay(cfg.dropChance)
         }
 
@@ -136,7 +142,7 @@ class Pipeline(
                 Impairer.hit(Fn.THROTTLE)
                 at = maxOf(at, throttleEnd.toDouble())
                 if (cfg.throttleDrop) {
-                    if (!retransmits) return
+                    if (!retransmits) { Report.dropped(dir); return }
                     at += retransmitDelay(100.0, maxTries = 1)
                 }
             }
@@ -159,10 +165,11 @@ class Pipeline(
                     PacketInfo.fixTransportChecksum(data, info)
                 } else if (dir == Direction.OUTBOUND) {
                     // The tunnel never checks client checksums; a real receiver would discard it.
+                    Report.dropped(dir)
                     return@repeat
                 } else if (good != null) {
                     // The app's kernel discards the corrupt copy; the intact one follows as a retransmission.
-                    schedule(data, pAt)
+                    schedule(data, pAt, e.born)
                     data = good
                     pAt += retransmitDelay(0.0)
                 }
@@ -185,14 +192,14 @@ class Pipeline(
                 pAt = start
             }
 
-            schedule(data, pAt)
+            schedule(data, pAt, e.born)
         }
     }
 
     /** Queues a final packet; implements out-of-order by holding one packet back. */
-    private fun schedule(data: ByteArray, at: Double) {
+    private fun schedule(data: ByteArray, at: Double, born: Long) {
         val cfg = Impairer.effective
-        val entry = Entry(data, kotlin.math.ceil(at).toLong(), nextSeq++, lagged = true)
+        val entry = Entry(data, kotlin.math.ceil(at).toLong(), nextSeq++, lagged = true, born = born)
         queue.add(entry)
 
         val held = oodHeld

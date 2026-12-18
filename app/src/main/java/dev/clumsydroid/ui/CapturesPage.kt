@@ -18,12 +18,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import dev.clumsydroid.ClumsyVpnService
+import dev.clumsydroid.ReportActivity
 import dev.clumsydroid.impair.Capture
+import dev.clumsydroid.impair.ReportFiles
 import java.io.File
 import java.text.DateFormat
 import java.util.Date
 
-/** Recorded .pcap files, newest first. Tap one for SHARE and DELETE. */
+/** Recorded .pcap files and saved HTML reports, newest first. Tap one for its keys. */
 @Composable
 fun CapturesPage(onBack: (() -> Unit)?, embedded: Boolean = false) {
     val context = LocalContext.current
@@ -34,6 +36,9 @@ fun CapturesPage(onBack: (() -> Unit)?, embedded: Boolean = false) {
     var armed by remember { mutableStateOf<String?>(null) }
     val finished by Capture.finished.collectAsState()
     LaunchedEffect(rec?.file, finished) { files = Capture.list(context.filesDir) }
+    val savedReports by ReportFiles.saved.collectAsState()
+    var reports by remember { mutableStateOf(ReportFiles.list(context.filesDir)) }
+    LaunchedEffect(savedReports, running) { reports = ReportFiles.list(context.filesDir) }
 
     PageFrame(if (onBack == null) "Traffic" else "Captures", onBack, embedded, actions = {
         val r = rec
@@ -54,9 +59,32 @@ fun CapturesPage(onBack: (() -> Unit)?, embedded: Boolean = false) {
                         open == f.name, { open = if (open == f.name) null else f.name })
                     if (open == f.name && !recording) {
                         Row(Modifier.padding(start = 14.dp, end = 14.dp, bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            IconTextKey(HwIcon.SHARE, "SHARE", { share(context, f) })
+                            IconTextKey(HwIcon.SHARE, "SHARE", { share(context, f, "application/vnd.tcpdump.pcap") })
                             ConfirmKey(HwIcon.TRASH, "DELETE", armed == f.name, { on -> armed = if (on) f.name else null }, {
                                 f.delete(); open = null; files = Capture.list(context.filesDir)
+                            }, danger = true, height = 30.dp)
+                        }
+                    }
+                }
+            }
+        }
+        PageGroup("Reports", if (running) "This session is being measured; its report is saved when the VPN stops."
+            else "One per session: delay, throughput and loss over time, per phase. Saved when the VPN stops; the last ${ReportFiles.KEEP} are kept.") {
+            if (reports.isEmpty()) GroupNote("No reports yet.")
+            for (f in reports) {
+                val key = "report:" + f.name
+                Column {
+                    ListRow(reportTitle(f), "${formatSize(f.length())} · saved ${DateFormat.getTimeInstance(DateFormat.SHORT)
+                        .format(Date(f.lastModified()))}", open == key, { open = if (open == key) null else key })
+                    if (open == key) {
+                        Row(Modifier.padding(start = 14.dp, end = 14.dp, bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            IconTextKey(HwIcon.VIEW, "OPEN", {
+                                context.startActivity(Intent(context, ReportActivity::class.java)
+                                    .putExtra(ReportActivity.EXTRA_NAME, f.name))
+                            })
+                            IconTextKey(HwIcon.SHARE, "SHARE", { share(context, f, "text/html") })
+                            ConfirmKey(HwIcon.TRASH, "DELETE", armed == key, { on -> armed = if (on) key else null }, {
+                                f.delete(); open = null; reports = ReportFiles.list(context.filesDir)
                             }, danger = true, height = 30.dp)
                         }
                     }
@@ -66,10 +94,21 @@ fun CapturesPage(onBack: (() -> Unit)?, embedded: Boolean = false) {
     }
 }
 
-private fun share(context: android.content.Context, f: File) {
+/** "Report 18 Dec 2026, 09:38" from clumsy-report-20261218-093803.html; the file name if it does not parse. */
+private fun reportTitle(f: File): String {
+    val stamp = f.name.removePrefix("clumsy-report-").removeSuffix(".html")
+    return try {
+        val d = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).parse(stamp) ?: return f.name
+        "Report " + DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(d)
+    } catch (_: java.text.ParseException) {
+        f.name
+    }
+}
+
+private fun share(context: android.content.Context, f: File, type: String) {
     val uri = FileProvider.getUriForFile(context, context.packageName + ".files", f)
     val send = Intent(Intent.ACTION_SEND)
-        .setType("application/vnd.tcpdump.pcap")
+        .setType(type)
         .putExtra(Intent.EXTRA_STREAM, uri)
         .putExtra(Intent.EXTRA_SUBJECT, f.name)
         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)

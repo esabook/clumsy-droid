@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Shared through FileProvider: recorded captures only. -->
+<!-- Shared through FileProvider: recorded captures and saved reports only. -->
 <paths>
     <files-path name="captures" path="captures/" />
+    <files-path name="reports" path="reports/" />
 </paths>
