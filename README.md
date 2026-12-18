@@ -17,6 +17,9 @@ proxy or changes to the app under test.
 **[Download the latest APK](https://github.com/esabook/clumsy-droid/releases/latest/download/clumsy.apk)**
 (Android 8.0+) · [All releases](https://github.com/esabook/clumsy-droid/releases)
 
+**Automatic updates:** add Clumsy to [Obtainium](https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/esabook/clumsy-droid) (tap the link on the phone, or paste
+`https://github.com/esabook/clumsy-droid` into *Add app*). Each new release then shows up as an update.
+
 ## Docs
 
 - [Install & build](docs/install.md)

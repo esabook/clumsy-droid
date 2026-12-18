@@ -17,6 +17,9 @@ tanpa root, proxy, atau mengubah aplikasi yang diuji.
 **[Unduh APK terbaru](https://github.com/esabook/clumsy-droid/releases/latest/download/clumsy.apk)**
 (Android 8.0+) · [Semua rilis](https://github.com/esabook/clumsy-droid/releases)
 
+**Update otomatis:** tambahkan Clumsy ke [Obtainium](https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/esabook/clumsy-droid) (ketuk link-nya dari ponsel, atau tempel
+`https://github.com/esabook/clumsy-droid` di *Add app*). Setiap rilis baru akan muncul sebagai update.
+
 ## Dokumentasi
 
 - [Build & install](docs/install.id.md)
