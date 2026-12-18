@@ -55,7 +55,12 @@ adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a cut      # reset s
 # Rekam paket; status menampilkan file-nya di "capture"
 adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a capture
 adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a capture-stop
-adb exec-out run-as dev.clumsydroid cat files/captures/<file>.pcap > app.pcap
+
+# Rekaman dan report tersimpan (juga di build release; terbaru di atas)
+adb shell content query --uri content://dev.clumsydroid.shell/captures
+adb exec-out content read --uri content://dev.clumsydroid.shell/captures/<file>.pcap > app.pcap
+adb shell content query --uri content://dev.clumsydroid.shell/reports        # satu report HTML per sesi, disimpan saat stop
+adb exec-out content read --uri content://dev.clumsydroid.shell/reports/<file>.html > report.html
 ```
 
 Balasan ada di `data=` sebagai JSON: `{"ok":true,"action":...,"status":{...}}` atau

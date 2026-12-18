@@ -55,7 +55,12 @@ adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a cut      # reset e
 # Packet capture; status shows the file under "capture"
 adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a capture
 adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a capture-stop
-adb exec-out run-as dev.clumsydroid cat files/captures/<file>.pcap > app.pcap
+
+# Saved captures and reports (also on release builds; newest first)
+adb shell content query --uri content://dev.clumsydroid.shell/captures
+adb exec-out content read --uri content://dev.clumsydroid.shell/captures/<file>.pcap > app.pcap
+adb shell content query --uri content://dev.clumsydroid.shell/reports        # one HTML report per session, saved on stop
+adb exec-out content read --uri content://dev.clumsydroid.shell/reports/<file>.html > report.html
 ```
 
 The reply is JSON on the `data=` line: `{"ok":true,"action":...,"status":{...}}` or
