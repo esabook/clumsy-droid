@@ -6,6 +6,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.Text
+import androidx.compose.ui.Alignment
+import dev.clumsydroid.Settings
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -39,6 +43,8 @@ fun CapturesPage(onBack: (() -> Unit)?, embedded: Boolean = false) {
     val savedReports by ReportFiles.saved.collectAsState()
     var reports by remember { mutableStateOf(ReportFiles.list(context.filesDir)) }
     LaunchedEffect(savedReports, running) { reports = ReportFiles.list(context.filesDir) }
+    val autoRecord by Settings.autoRecord.collectAsState()
+    val saveReports by Settings.saveReports.collectAsState()
 
     PageFrame(if (onBack == null) "Traffic" else "Captures", onBack, embedded, actions = {
         val r = rec
@@ -46,10 +52,14 @@ fun CapturesPage(onBack: (() -> Unit)?, embedded: Boolean = false) {
         else HwKey("REC", false, { Capture.start(context.filesDir) }, led = false, fontSize = 10.sp, hPad = 10.dp)
     }) {
         PageGroup("Recordings", when {
+            rec != null && !running -> "Armed: recording starts with the VPN."
             rec != null -> "Recording… ${formatSize(rec!!.bytes)}"
-            running -> "Packets as the target apps sent and received them (raw IP; open in Wireshark). Up to 100 MB each."
-            else -> "Start the VPN, then REC."
+            else -> "Packets as the target apps sent and received them (raw IP; open in Wireshark). Up to 100 MB each. " +
+                "REC works any time: with the VPN off, recording starts with it."
         }) {
+            val toggleRecord = { Settings.setAutoRecord(context, !autoRecord) }
+            ListRow("Record every session", if (autoRecord) "On · REC starts by itself with the VPN" else "Off · only when you tap REC",
+                false, toggleRecord) { HwSwitch(autoRecord, false, "Record every session", toggleRecord) }
             if (files.isEmpty()) GroupNote("No captures yet.")
             for (f in files) {
                 val recording = rec?.file == f
@@ -58,7 +68,7 @@ fun CapturesPage(onBack: (() -> Unit)?, embedded: Boolean = false) {
                         .format(Date(f.lastModified()))}" + if (recording) " · recording" else "",
                         open == f.name, { open = if (open == f.name) null else f.name })
                     if (open == f.name && !recording) {
-                        Row(Modifier.padding(start = 14.dp, end = 14.dp, bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(Modifier.padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             IconTextKey(HwIcon.SHARE, "SHARE", { share(context, f, "application/vnd.tcpdump.pcap") })
                             ConfirmKey(HwIcon.TRASH, "DELETE", armed == f.name, { on -> armed = if (on) f.name else null }, {
                                 f.delete(); open = null; files = Capture.list(context.filesDir)
@@ -67,9 +77,20 @@ fun CapturesPage(onBack: (() -> Unit)?, embedded: Boolean = false) {
                     }
                 }
             }
+            // Remembered: the page recomposes on every recording tick, and length() reads the disk.
+            val recFile = rec?.file
+            val done = remember(files, recFile) { files.filter { it != recFile } }
+            val doneSize = remember(done) { done.sumOf { it.length() } }
+            if (done.isNotEmpty()) DeleteAllRow("${done.size} file${if (done.size > 1) "s" else ""} · ${formatSize(doneSize)}",
+                armed == "all:captures", { on -> armed = if (on) "all:captures" else null }) {
+                done.forEach { it.delete() }; open = null; files = Capture.list(context.filesDir)
+            }
         }
         PageGroup("Reports", if (running) "This session is being measured; its report is saved when the VPN stops."
             else "One per session: delay, throughput and loss over time, per phase. Saved when the VPN stops; the last ${ReportFiles.KEEP} are kept.") {
+            val toggleReports = { Settings.setSaveReports(context, !saveReports) }
+            ListRow("Save a report for each session", if (saveReports) "On" else "Off · sessions are not saved",
+                false, toggleReports) { HwSwitch(saveReports, false, "Save reports", toggleReports) }
             if (reports.isEmpty()) GroupNote("No reports yet.")
             for (f in reports) {
                 val key = "report:" + f.name
@@ -77,7 +98,7 @@ fun CapturesPage(onBack: (() -> Unit)?, embedded: Boolean = false) {
                     ListRow(reportTitle(f), "${formatSize(f.length())} · saved ${DateFormat.getTimeInstance(DateFormat.SHORT)
                         .format(Date(f.lastModified()))}", open == key, { open = if (open == key) null else key })
                     if (open == key) {
-                        Row(Modifier.padding(start = 14.dp, end = 14.dp, bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(Modifier.padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             IconTextKey(HwIcon.VIEW, "OPEN", {
                                 context.startActivity(Intent(context, ReportActivity::class.java)
                                     .putExtra(ReportActivity.EXTRA_NAME, f.name))
@@ -90,7 +111,20 @@ fun CapturesPage(onBack: (() -> Unit)?, embedded: Boolean = false) {
                     }
                 }
             }
+            if (reports.isNotEmpty()) DeleteAllRow("${reports.size} report${if (reports.size > 1) "s" else ""}",
+                armed == "all:reports", { on -> armed = if (on) "all:reports" else null }) {
+                reports.forEach { it.delete() }; open = null; reports = ReportFiles.list(context.filesDir)
+            }
         }
+    }
+}
+
+/** The last row of a list: how much is in it, and DELETE ALL (tap twice). */
+@Composable
+private fun DeleteAllRow(summary: String, armed: Boolean, onArm: (Boolean) -> Unit, onDelete: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(summary, style = Hw.Label, modifier = Modifier.weight(1f))
+        ConfirmKey(HwIcon.TRASH, "DELETE ALL", armed, onArm, onDelete, danger = true, height = 30.dp)
     }
 }
 

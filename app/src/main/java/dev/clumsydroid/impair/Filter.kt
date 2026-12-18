@@ -231,22 +231,24 @@ sealed interface Filter {
 
 /** Ready-made filters, after clumsy's own preset list, reworked for one app on Android. */
 object FilterPresets {
-    class Preset(val name: String, val filter: String)
+    /** [use]: when to pick it, one line for the presets page. */
+    class Preset(val name: String, val filter: String, val use: String)
 
     private const val PRIVATE = "ip 10.0.0.0/8 or ip 172.16.0.0/12 or ip 192.168.0.0/16"
 
     val all = listOf(
-        Preset("All traffic", ""),
-        Preset("TCP only", "tcp"),
-        Preset("UDP only", "udp"),
-        Preset("Web (HTTP, HTTPS)", "tcp 80 or tcp 443"),
-        Preset("HTTPS and QUIC", "port 443"),
-        Preset("Game UDP (not DNS, not QUIC)", "udp and not port 53 and not port 443"),
-        Preset("DNS lookups", "port 53"),
-        Preset("All but DNS", "not port 53"),
-        Preset("Ping (ICMP)", "icmp"),
-        Preset("Local network", PRIVATE),
-        Preset("Internet only", "not ($PRIVATE)"),
+        Preset("All traffic", "", "Everything the target app sends and receives."),
+        Preset("TCP only", "tcp", "Web, APIs and most app traffic; leaves UDP (games, calls, QUIC) alone."),
+        Preset("UDP only", "udp", "Games, voice and video calls, QUIC, DNS."),
+        Preset("Web (HTTP, HTTPS)", "tcp 80 or tcp 443", "Pages and REST APIs over TCP; QUIC still passes."),
+        Preset("HTTPS and QUIC", "port 443", "All secure web traffic, TCP and UDP (HTTP/3)."),
+        Preset("Game UDP (not DNS, not QUIC)", "udp and not port 53 and not port 443",
+            "The game's own UDP; login, chat and downloads stay normal."),
+        Preset("DNS lookups", "port 53", "Slow or failing name lookups, before any connection opens."),
+        Preset("All but DNS", "not port 53", "Hit the connections, but let names resolve quickly."),
+        Preset("Ping (ICMP)", "icmp", "Ping and network errors only."),
+        Preset("Local network", PRIVATE, "Devices on your LAN: router, printer, a dev server on your PC."),
+        Preset("Internet only", "not ($PRIVATE)", "Remote servers; your LAN stays normal."),
     )
 }
 

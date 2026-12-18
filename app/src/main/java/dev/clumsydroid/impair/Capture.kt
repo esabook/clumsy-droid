@@ -52,6 +52,7 @@ object Capture {
     /** Starts a new file (ending any recording). Returns at once: the file is written on its own thread. */
     @Synchronized
     fun start(filesDir: File): File {
+        dev.clumsydroid.usage.Usage.event("capture")
         stop()
         val name = "clumsy-" + SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date()) + ".pcap"
         val s = Session(File(dir(filesDir), name))

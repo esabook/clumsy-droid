@@ -24,6 +24,8 @@ It is an Android take on clumsy for Windows. Using Android's VpnService, Clumsy 
 <li>Notifications: for the controls while impairment is running.</li>
 </ul>
 
+Optional, off unless you agree: crash reports and session summaries (tested app names, kinds of traffic, features used) to Clumsy's own server. Never packet contents or addresses. Details: https://github.com/esabook/clumsy-droid/blob/main/docs/privacy.md
+
 No root, no proxy, no changes to the app under test. Android allows one active VPN at a time, so Clumsy cannot run together with another VPN app.
 
 Manual, filter syntax and adb control: https://github.com/esabook/clumsy-droid

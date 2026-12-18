@@ -46,6 +46,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
@@ -121,6 +122,16 @@ class MainActivity : ComponentActivity() {
         askOverlay(intent)
     }
 
+    override fun onStart() {
+        super.onStart()
+        ClumsyVpnService.setAppVisible(true)
+    }
+
+    override fun onStop() {
+        ClumsyVpnService.setAppVisible(false)
+        super.onStop()
+    }
+
     override fun onResume() {
         super.onResume()
         // The overlay permission may have just been granted: let the notification open the panel.
@@ -145,6 +156,7 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.auto(AColor.TRANSPARENT, AColor.TRANSPARENT),
         )
         Settings.load(this)
+        dev.clumsydroid.usage.Usage.flushAsync(filesDir) // anything a lost connection kept back
         setContent {
             ClumsyTheme {
                 Box(Modifier.fillMaxSize().background(Hw.Background)) { ClumsyScreen() }
@@ -170,6 +182,10 @@ private fun ClumsyScreen() {
 
     LaunchedEffect(Unit) {
         apps = withContext(Dispatchers.Default) { networkApps(context) }
+    }
+    val usage by dev.clumsydroid.usage.Usage.consent.collectAsState()
+    if (dev.clumsydroid.usage.Usage.available && usage == null) {
+        dev.clumsydroid.ui.UsageConsentDialog { yes -> Settings.setUsage(context, yes) }
     }
 
     fun update(new: ClumsyConfig) = Settings.setConfig(context, new)
@@ -239,7 +255,10 @@ private fun ClumsyScreen() {
                             onImport = { importer.launch(arrayOf("*/*")) })
                     }
                 }
-                NavBar(tab, { tab = it }, running = running, recording = recording)
+                // The keyboard takes the bottom; the tabs would only squeeze the page in between.
+                @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+                val ime = WindowInsets.isImeVisible
+                if (!ime) NavBar(tab, { tab = it }, running = running, recording = recording)
             }
         }
         TopToastHost()

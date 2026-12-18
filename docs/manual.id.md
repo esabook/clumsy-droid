@@ -30,8 +30,12 @@ dan **Profiles** (preset, profil tersimpan, event, skenario, serta export/import
 2. **Filter** (opsional): batasi gangguan ke server, port, atau protokol tertentu dari aplikasi target.
    Kosong berarti semua traffic aplikasi. Lihat [Filter](#filter).
 3. **Start**: pertama kali muncul dialog izin VPN. Tombol **?** di sebelahnya membuka manual ini (versi Inggris).
-4. Ketuk nama fungsi untuk menyalakannya (LED hijau), pilih arah **IN**/**OUT**, lalu ketuk nilai untuk
-   mengubahnya. Perubahan langsung berlaku tanpa restart. LED fungsi berkedip setiap kali ada paket yang terkena.
+4. Setiap fungsi berupa satu baris: saklar, nama, arah (⇅ keduanya, ↓ in, ↑ out) dan nilai. Geser
+   saklar untuk menyalakannya; ketuk barisnya untuk membuka pengaturan: ⓘ menjelaskan fungsinya,
+   **INBOUND**/**OUTBOUND** memilih arah, dan kolom isian mengubah nilai. Saat mengedit, satuan
+   disembunyikan dan muncul tombol ✓; ✓, Done, Back atau menutup keyboard menyimpan nilai, kolom kosong
+   mengembalikan nilai lama, dan nilai di luar batas dipotong ke batasnya. Perubahan langsung berlaku
+   tanpa restart. Titik di kenop saklar berkedip setiap kali ada paket yang terkena.
 
 | Fungsi | Parameter | Default (sama dengan clumsy) |
 |---|---|---|
@@ -46,7 +50,7 @@ dan **Profiles** (preset, profil tersimpan, event, skenario, serta export/import
 
 **Preset jaringan**
 
-Baris **NETWORK** di atas daftar fungsi berisi kondisi jaringan siap pakai. Memilih salah satunya
+Baris **PRESET** di atas daftar fungsi berisi kondisi jaringan siap pakai. Memilih salah satunya
 mengisi Lag (dengan jitter), Drop, dan Bandwidth untuk dua arah, dan mematikan fungsi lain; filter
 tetap. Begitu ada nilai yang diubah, tertulis *Custom*. Nilainya angka tipikal, bukan hasil
 pengukuran jaringan sungguhan. RTT dan jitter dihitung pulang-pergi (tiap arah mendapat separuhnya).
@@ -69,9 +73,9 @@ timeout alih-alih langsung gagal.
 
 **Profil tersimpan, event, dan skenario**
 
-Tab **Profiles** (juga dibuka lewat tombol di ujung baris NETWORK) juga berisi:
+Tab **Profiles** (juga dibuka lewat tombol di ujung baris PRESET) juga berisi:
 
-- **Saved**: saat baris NETWORK menampilkan *Custom*, tombol **SAVE** meminta nama lalu menyimpan
+- **Saved**: saat baris PRESET menampilkan *Custom*, tombol **SAVE** meminta nama lalu menyimpan
   saklar dan nilai semua fungsi (tanpa filter). Ketuk profil untuk menerapkannya; ✕ (ketuk dua kali) menghapusnya.
 - **Events**, sekali jalan selama VPN aktif: *Offline for 10 s*, *2G for 60 s*, *Cut all
   connections* (semua koneksi terbuka di-reset TCP dan socket UDP dibuka ulang, seperti saat ponsel
@@ -79,7 +83,7 @@ Tab **Profiles** (juga dibuka lewat tombol di ujung baris NETWORK) juga berisi:
 - **Scenarios** berganti preset seiring waktu: *Elevator ride* (4G 20s → Offline 15s → 4G 20s),
   *Train through a tunnel* (4G → 2G → Offline → 3G), *Flaky Wi-Fi*, *Wi-Fi to mobile handover*
   (Wi-Fi lemah → putus semua koneksi → 4G). Tiap baris menampilkan langkah dan total waktunya.
-  Saat berjalan, baris NETWORK, panel melayang, dan notifikasi menampilkan loop, langkah, sisa waktu,
+  Saat berjalan, baris PRESET, panel melayang, dan notifikasi menampilkan loop, langkah, sisa waktu,
   dan langkah berikutnya. **Pause** ikut membekukan hitung mundur, dan resume melanjutkan sisa
   waktunya. NEXT mengakhiri langkah saat ini lebih awal. CANCEL menghentikan skenario. Pengaturan
   Anda sendiri tidak diubah dan berlaku lagi setelah selesai.
@@ -99,7 +103,7 @@ Tab **Profiles** (juga dibuka lewat tombol di ujung baris NETWORK) juga berisi:
   sehingga trafik yang sama mendapat loss dan delay yang sama lagi. Trafik nyata tidak pernah
   persis sama (timing, retransmit), jadi hasilnya sangat mirip, bukan identik.
 - **IP version**: *IPv4 only* meniru jaringan tanpa IPv6: IPv6 dibuang dan query DNS AAAA dijawab
-  kosong, untuk menguji apakah aplikasi tetap jalan di jaringan IPv4 saja. Baris NETWORK
+  kosong, untuk menguji apakah aplikasi tetap jalan di jaringan IPv4 saja. Baris PRESET
   menampilkan *IPv4 only* selama aktif.
 - **Setup**: EXPORT menulis pengaturan, aplikasi target (hingga 5), profil, dan skenario tersimpan ke satu file
   JSON; IMPORT membacanya kembali (pengaturan dan target diganti, profil dan skenario ditambahkan).
@@ -107,8 +111,10 @@ Tab **Profiles** (juga dibuka lewat tombol di ujung baris NETWORK) juga berisi:
 **Rekam paket (PCAP)**
 
 Baris **CAPTURE** merekam paket aplikasi target ke file `.pcap` (raw IP, bisa dibuka di
-Wireshark): ● mulai, ■ berhenti, dan tombol daftar membuka rekaman tersimpan (tab **Traffic**). Ketuk rekaman untuk
-SHARE atau DELETE (ketuk dua kali). Paket keluar direkam seperti yang dikirim aplikasi, paket masuk
+Wireshark): ● mulai, ■ berhenti, dan tombol daftar membuka rekaman tersimpan (tab **Traffic**). ● juga
+bisa ditekan saat VPN mati: perekaman dimulai bersama VPN. **Record every session** (tab Traffic)
+memulai rekaman otomatis setiap sesi. Ketuk rekaman untuk SHARE atau DELETE (ketuk dua kali); DELETE ALL
+menghapus semuanya. Paket keluar direkam seperti yang dikirim aplikasi, paket masuk
 seperti yang diterima aplikasi, jadi rekaman menunjukkan jaringan yang dialami aplikasi; maksimal
 100 MB per file.
 
@@ -117,7 +123,8 @@ seperti yang diterima aplikasi, jadi rekaman menunjukkan jaringan yang dialami a
 Setiap sesi, dari Start sampai Stop, diukur tiap detik dan disimpan sebagai report HTML saat VPN
 berhenti; daftarnya ada di bagian **Reports** pada tab **Traffic**. Ketuk satu untuk OPEN (di
 aplikasi), SHARE (sebagai file `.html` yang bisa dibuka di browser mana pun, offline), atau DELETE
-(ketuk dua kali). 50 report terakhir disimpan.
+(ketuk dua kali). 50 report terakhir disimpan; DELETE ALL menghapus semuanya, dan saklar
+**Save a report for each session** mematikan penyimpanan report.
 
 Isi report:
 
@@ -140,7 +147,7 @@ pernah dibuang (lihat [Perbedaan dari clumsy](how-it-works.id.md#perbedaan-dari-
 
 - Header: LED hijau berarti VPN aktif dan fungsi sedang bekerja. Angka `IN`/`OUT` adalah jumlah
   paket masuk dan keluar aplikasi target sejak Start. Saat di-pause, tertulis `PAUSED`.
-- Tombol fungsi: menyala hijau dengan LED saat fungsinya aktif. LED berkedip setiap kali ada paket
+- Saklar fungsi: hijau saat fungsinya aktif. Titik di kenopnya berkedip setiap kali ada paket
   yang benar-benar terkena. Tidak berkedip berarti tidak ada traffic yang cocok dengan target,
   filter, atau arah yang dipilih.
 - Kolom Filter: garis merah dan pesan di bawahnya berarti ekspresinya salah. Filter lama tetap
@@ -151,7 +158,7 @@ pernah dibuang (lihat [Perbedaan dari clumsy](how-it-works.id.md#perbedaan-dari-
 - Jangan pasang Chance 100% (misalnya Drop) kecuali memang ingin koneksi mati total. Gangguan kecil
   seperti drop 2–5% atau lag 100–300 ms biasanya sudah cukup untuk memunculkan bug.
 - Uji cepat: pilih Chrome sebagai target, filter `tcp 443`, nyalakan Lag 500 ms, lalu buka
-  sebuah situs. Halaman akan terasa lambat dan LED Lag berkedip.
+  sebuah situs. Halaman akan terasa lambat dan titik di saklar Lag berkedip.
 - Untuk game atau aplikasi realtime, mulai dari preset *Game UDP* supaya DNS dan HTTPS-nya tidak
   ikut terganggu.
 
@@ -177,6 +184,9 @@ Selama VPN aktif, ada notifikasi tetap (foreground service) berisi target dan fu
   Panel butuh izin *Display over other apps*. Jika belum ada, ketukan pertama membuka halaman izin.
   Di emulator atau perangkat uji bisa langsung lewat adb:
   `adb shell appops set dev.clumsydroid SYSTEM_ALERT_WINDOW allow`
+- **Pill melayang**: dengan izin itu, sebuah pill kecil muncul di tepi layar di atas aplikasi lain
+  selama VPN aktif: ⏸/▶ untuk pause dan resume, ⤢ membuka panel. Bisa digeser ke atas atau bawah.
+  Pill disembunyikan saat Clumsy sendiri atau panel sedang tampil.
 - **Quick Settings tile "Clumsy"**: tambahkan lewat edit Quick Settings (ikon pensil). Saat
   VPN aktif, tile berstatus *Impairing* atau *Paused*, dan ketukannya membuka panel. Saat VPN mati,
   statusnya *Off* dan ketukannya membuka Clumsy. Shade harus ditutup supaya panel terlihat, dan

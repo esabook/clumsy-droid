@@ -24,6 +24,8 @@ Ini versi Android dari clumsy untuk Windows. Dengan VpnService Android, Clumsy m
 <li>Notifikasi: untuk kontrol selama gangguan berjalan.</li>
 </ul>
 
+Opsional, mati kecuali Anda setuju: laporan crash dan ringkasan sesi (nama aplikasi yang diuji, jenis trafik, fitur yang dipakai) ke server Clumsy sendiri. Tidak pernah isi paket atau alamat. Rincian: https://github.com/esabook/clumsy-droid/blob/main/docs/privacy.id.md
+
 Tanpa root, tanpa proxy, tanpa mengubah aplikasi yang diuji. Android hanya mengizinkan satu VPN aktif, jadi Clumsy tidak bisa berjalan bersamaan dengan aplikasi VPN lain.
 
 Manual, sintaks filter, dan kontrol adb: https://github.com/esabook/clumsy-droid

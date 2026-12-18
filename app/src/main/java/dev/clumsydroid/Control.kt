@@ -35,6 +35,7 @@ object Control {
             (extras?.get(k))?.let { k to it.toString() }
         }.toMap()
         val act = action?.substringAfterLast('.')?.lowercase()
+        act?.let { dev.clumsydroid.usage.Usage.adb(it) }
 
         val parsed = ControlArgs.apply(dev.clumsydroid.impair.Impairer.config,
             if (act == "scenario") emptyMap() else args - "target")

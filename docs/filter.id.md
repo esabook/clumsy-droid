@@ -92,7 +92,8 @@ Batasan:
 ## Pemakaian
 
 **Layar utama**: kolom **FILTER** ada di bawah Target. Ketuk untuk mengetik, lalu tekan Done untuk
-menerapkan. Kosongkan kolom untuk kembali ke semua traffic.
+menerapkan. Kosongkan kolom untuk kembali ke semua traffic. **CHANGE** di kanan kolom membuka
+filter siap pakai dan host yang baru dihubungi aplikasi target.
 
 **Panel melayang**: kolom yang sama ada di bawah header panel, jadi filter bisa diganti tanpa
 meninggalkan aplikasi yang diuji.

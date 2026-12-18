@@ -110,8 +110,8 @@ fun NetworkPage(
                         danger = true, height = 28.dp)
                 }
             }
-            GroupNote(if (saved.isEmpty()) "None yet. Change the functions until NETWORK shows Custom, then tap SAVE there."
-                else "To add one: change the functions until NETWORK shows Custom, then tap SAVE there.")
+            GroupNote(if (saved.isEmpty()) "None yet. Change the functions until PRESET shows Custom, then tap SAVE there."
+                else "To add one: change the functions until PRESET shows Custom, then tap SAVE there.")
         }
 
         PageGroup("IP version") {
@@ -150,18 +150,26 @@ fun NetworkPage(
         }
 
         PageGroup("Random seed", "Drop, jitter and the other random choices follow a seed. The same seed repeats " +
-            "the same decisions for the same traffic; each run's seed is in its report.") {
-            ListRow("Fixed seed", if (fixedSeed > 0) "Every run uses seed $fixedSeed" else "Off: each run takes a new seed",
-                fixedSeed > 0, {
-                    Settings.setSeed(context, if (fixedSeed > 0) 0 else Impairer.seed.takeIf { it > 0 } ?: Impairer.newSeed())
-                })
-            if (fixedSeed > 0) Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 10.dp),
-                verticalAlignment = Alignment.CenterVertically) {
+            "the same decisions for the same traffic; each run's seed is in its report. Example: with Drop 10% and " +
+            "seed 42, a test that sends the same requests loses the same packets, say the 3rd, 12th and 19th, every run; " +
+            "with seed 43 it loses other ones, still about 10%. So a bug seen with one seed can be repeated.") {
+            val toggleSeed = {
+                Settings.setSeed(context, if (fixedSeed > 0) 0 else Impairer.seed.takeIf { it > 0 } ?: Impairer.newSeed())
+            }
+            ListRow("Fixed seed", if (fixedSeed > 0) "Every run uses the seed below" else "Off: each run takes a new seed",
+                fixedSeed > 0, toggleSeed) {
+                HwSwitch(fixedSeed > 0, false, "Fixed seed", toggleSeed)
+            }
+            // A seed has no unit: it is only where the random sequence starts.
+            if (fixedSeed > 0) Column(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 12.dp)) {
                 ValueField("Seed", fixedSeed.toString(), "", { t ->
                     val v = t.trim().toLongOrNull()
                     if (v == null || v <= 0) { TopToast.show("A positive whole number", ToastType.WARNING); false }
                     else { Settings.setSeed(context, v); true }
-                }, Modifier.weight(1f))
+                }, Modifier.fillMaxWidth(), height = 40.dp)
+                Spacer(Modifier.height(4.dp))
+                Text("Any whole number, no unit: not a time or a count, only where the random choices start. " +
+                    "Same seed + same traffic = same drops and delays.", style = Hw.Label)
             }
         }
 
@@ -171,6 +179,17 @@ fun NetworkPage(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     HwKey("EXPORT", false, onExport, led = false, fontSize = 10.sp, hPad = 14.dp)
                     HwKey("IMPORT", false, onImport, led = false, fontSize = 10.sp, hPad = 14.dp)
+                }
+            }
+            if (dev.clumsydroid.usage.Usage.available) {
+                val usage by dev.clumsydroid.usage.Usage.consent.collectAsState()
+                PageGroup("Usage data", USAGE_SUMMARY) {
+                    val toggleUsage = { Settings.setUsage(context, usage != true) }
+                    ListRow("Share crash reports and session summaries",
+                        if (usage == true) "On · turning it off deletes what is not sent yet" else "Off",
+                        usage == true, toggleUsage) {
+                        HwSwitch(usage == true, false, "Share usage data", toggleUsage)
+                    }
                 }
             }
         }

@@ -16,6 +16,20 @@ android {
         versionCode = 5
         versionName = "0.4.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        // Opt-in crash reports and session summaries go to this server (see server/ and
+        // docs/privacy.md). Set usage.url and usage.token in local.properties, or the
+        // CLUMSY_USAGE_URL and CLUMSY_USAGE_TOKEN environment variables. Without a URL the
+        // build has no usage data at all: no question, no network calls.
+        val local = rootProject.file("local.properties").takeIf { it.exists() }
+            ?.let { f -> Properties().apply { f.inputStream().use(::load) } }
+        fun setting(key: String, env: String) = (System.getenv(env) ?: local?.getProperty(key) ?: "").trim()
+        val usageUrl = setting("usage.url", "CLUMSY_USAGE_URL").trimEnd('/')
+        require(usageUrl.isEmpty() || usageUrl.startsWith("https://") || usageUrl.startsWith("http://10.0.2.2")) {
+            "usage.url must use https"
+        }
+        buildConfigField("String", "USAGE_URL", "\"$usageUrl\"")
+        buildConfigField("String", "USAGE_TOKEN", "\"${setting("usage.token", "CLUMSY_USAGE_TOKEN")}\"")
     }
 
     // Release signing comes from keystore.properties at the repo root (not committed:
@@ -68,6 +82,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     testOptions {
@@ -81,6 +96,8 @@ dependencies {
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.annotation:annotation:1.9.1")
+    // Crash reports (Apache-2.0), sent only with consent and only to our own server.
+    implementation("ch.acra:acra-http:5.14.2")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20250517")
 

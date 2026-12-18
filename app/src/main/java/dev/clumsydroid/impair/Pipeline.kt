@@ -73,6 +73,7 @@ class Pipeline(
         if (!running) return
         Impairer.packets.incrementAndGet(dir.ordinal)
         Report.offered(dir, data.size)
+        dev.clumsydroid.usage.Usage.packet(data, dir)
         Hosts.observe(data, dir)
         val cfg = Impairer.effective
         if (cfg.anyEnabled && !Impairer.inScope(cfg, data, dir)) {

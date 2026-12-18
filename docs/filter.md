@@ -90,7 +90,8 @@ Limitations:
 ## Usage
 
 **Main screen**: the **FILTER** field sits below Target. Tap to type, then press Done to apply.
-Clear the field to go back to all traffic.
+Clear the field to go back to all traffic. **CHANGE** at the right of the field opens the ready-made
+filters and the hosts the target app just contacted.
 
 **Floating panel**: the same field is below the panel header, so the filter can be changed without
 leaving the app under test.

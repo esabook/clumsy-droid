@@ -219,14 +219,14 @@ private fun PickerRow(
             Modifier
                 .fillMaxWidth()
                 .clickable(onClick = onClick)
-                .background(if (selected) Hw.LedOn.copy(alpha = 0.08f) else Hw.Background)
+                .background(Hw.Background)
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             icon()
             Column(Modifier.weight(1f)) {
-                Text(title, color = if (selected) Hw.Accent else Hw.Text, fontSize = 14.sp,
+                Text(title, color = Hw.Text, fontSize = 14.sp,
                     fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(subtitle, style = Hw.Label.copy(fontSize = 11.sp),
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -242,7 +242,10 @@ private fun PickerRow(
                         .padding(horizontal = 6.dp, vertical = 2.dp),
                 )
             }
-            if (selected) Led(true)
+            // A check on the right, like an iOS list; the space stays so rows line up.
+            Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) {
+                if (selected) HwGlyph(HwIcon.CHECK, Hw.Accent, 20.dp)
+            }
         }
         HorizontalDivider(color = Hw.Divider, thickness = 1.dp, modifier = Modifier.padding(start = 62.dp))
     }

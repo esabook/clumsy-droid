@@ -29,8 +29,12 @@ captures and reports) and **Profiles** (presets, saved profiles, events, scenari
 2. **Filter** (optional): limit the disturbance to certain servers, ports or protocols of the
    target app. Empty means all of the app's traffic. See [Filter](#filter).
 3. **Start**: the first time, Android asks for VPN permission. The **?** key next to it opens this manual.
-4. Tap a function's name to enable it (green LED), choose **IN**/**OUT**, and tap a value to edit it.
-   Changes apply immediately, without a restart. A function's LED flashes whenever packets are hit.
+4. Each function is one line: switch, name, direction (⇅ both, ↓ in, ↑ out) and values. Flip the
+   switch to enable it; tap the line to open its settings: ⓘ explains it, **INBOUND**/**OUTBOUND**
+   pick the direction, and the fields edit the values. While a field is edited its unit hides and a
+   ✓ key appears; ✓, Done, Back or closing the keyboard all save, an empty field keeps the old value
+   and a value out of range is clamped. Changes apply immediately, without a restart. The dot on a
+   switch's knob flashes whenever packets are hit.
 
 | Function | Parameters | Default (same as clumsy) |
 |---|---|---|
@@ -45,7 +49,7 @@ captures and reports) and **Profiles** (presets, saved profiles, events, scenari
 
 **Network presets**
 
-The **NETWORK** row above the functions holds ready-made conditions. Picking one fills in Lag
+The **PRESET** row above the functions holds ready-made conditions. Picking one fills in Lag
 (with jitter), Drop and Bandwidth for both directions and turns the other functions off; the
 filter is kept. Changing any value afterwards shows *Custom*. Values are typical figures, not
 measurements of a real network. RTT and jitter are per round trip (each direction gets half).
@@ -68,9 +72,9 @@ failing at once.
 
 **Saved profiles, events and scenarios**
 
-The **Profiles** tab (also opened by the key at the end of the NETWORK row) also has:
+The **Profiles** tab (also opened by the key at the end of the PRESET row) also has:
 
-- **Saved**: while the NETWORK row shows *Custom*, its **SAVE** key asks for a name and keeps every
+- **Saved**: while the PRESET row shows *Custom*, its **SAVE** key asks for a name and keeps every
   function's switches and values (without the filter). Tap a saved profile to apply it; ✕ (tapped twice) deletes it.
 - **Events**, one-shot while the VPN runs: *Offline for 10 s*, *2G for 60 s*, *Cut all connections*
   (every open connection gets a TCP reset and UDP sockets are reopened, as when the phone changes
@@ -78,7 +82,7 @@ The **Profiles** tab (also opened by the key at the end of the NETWORK row) also
 - **Scenarios** step through presets over time: *Elevator ride* (4G 20s → Offline 15s → 4G 20s),
   *Train through a tunnel* (4G → 2G → Offline → 3G), *Flaky Wi-Fi*, *Wi-Fi to mobile handover*
   (weak Wi-Fi → cut connections → 4G). Each row shows the steps and the total time.
-  While one runs, the NETWORK row, the floating panel and the notification show the loop, the step,
+  While one runs, the PRESET row, the floating panel and the notification show the loop, the step,
   the time left and the next step. **Pause** freezes the countdown too, and resume carries on with
   the time that was left. NEXT ends the current step early. CANCEL stops the run. Your own settings
   are never changed and apply again when it ends.
@@ -98,7 +102,7 @@ The **Profiles** tab (also opened by the key at the end of the NETWORK row) also
   meets the same losses and delays again. Real traffic never repeats exactly (timing,
   retransmits), so expect closely matching runs, not identical ones.
 - **IP version**: *IPv4 only* behaves like a network without IPv6: IPv6 is dropped and DNS AAAA
-  lookups are answered empty, to test that the app works on IPv4-only networks. The NETWORK row
+  lookups are answered empty, to test that the app works on IPv4-only networks. The PRESET row
   shows *IPv4 only* while it is on.
 - **Setup**: EXPORT writes the settings, target apps, saved profiles and scenarios to one JSON file;
   IMPORT reads one back (it replaces the settings and target, and adds the profiles and scenarios).
@@ -106,8 +110,9 @@ The **Profiles** tab (also opened by the key at the end of the NETWORK row) also
 **Packet capture**
 
 The **CAPTURE** row records the target app's packets to a `.pcap` file (raw IP, opens in
-Wireshark): ● starts, ■ stops, and the list key opens the saved captures (the **Traffic** tab). Tap a capture for SHARE
-or DELETE (tapped twice). Outgoing packets are recorded as the app sent them and incoming ones as it
+Wireshark): ● starts, ■ stops, and the list key opens the saved captures (the **Traffic** tab). ● also works
+with the VPN off: recording then starts with the VPN. **Record every session** (Traffic tab) starts one
+by itself each time. Tap a capture for SHARE or DELETE (tapped twice); DELETE ALL clears the list. Outgoing packets are recorded as the app sent them and incoming ones as it
 received them, so a capture shows the network the app experienced; up to 100 MB per file.
 
 **Reports**
@@ -115,7 +120,7 @@ received them, so a capture shows the network the app experienced; up to 100 MB 
 Every session, from Start to Stop, is measured once per second and saved as an HTML report when the
 VPN stops; it is listed under **Reports** in the **Traffic** tab. Tap one for OPEN (in the app),
 SHARE (as an `.html` file that opens in any browser, offline) or DELETE (tapped twice). The last 50
-are kept.
+are kept; DELETE ALL clears them, and the **Save a report for each session** switch turns saving off.
 
 A report holds:
 
@@ -137,7 +142,7 @@ never discarded (see [Differences from clumsy](how-it-works.md#differences-from-
 
 - Header: a green LED means the VPN is on and the functions are working. `IN`/`OUT` count the
   target app's incoming and outgoing packets since Start. `PAUSED` shows while paused.
-- Function keys: lit green with an LED while the function is on. The LED flashes whenever a packet
+- Function switches: green while the function is on. The dot on the knob flashes whenever a packet
   is actually hit. No flashing means no traffic matches the target, filter or chosen direction.
 - Filter field: a red border and a message below it mean the expression is invalid. The previous
   filter stays in use until the expression is fixed.
@@ -147,7 +152,7 @@ never discarded (see [Differences from clumsy](how-it-works.md#differences-from-
 - Avoid a Chance of 100% (Drop, for example) unless you want the connection dead. Small
   disturbances such as 2–5% drop or 100–300 ms lag are usually enough to surface bugs.
 - Quick test: target Chrome, filter `tcp 443`, enable Lag 500 ms, then open a website. Pages load
-  slowly and the Lag LED flashes.
+  slowly and the dot on Lag's switch flashes.
 - For games and real-time apps, start from the *Game UDP* preset so DNS and HTTPS are left alone.
 
 ## Filter
@@ -172,6 +177,9 @@ enabled functions:
   *Display over other apps* permission; without it, the first tap opens that permission page. On an
   emulator or test device you can grant it over adb:
   `adb shell appops set dev.clumsydroid SYSTEM_ALERT_WINDOW allow`
+- **Floating pill**: with that permission, a small pill sits at the screen edge over other apps
+  while the VPN is on: ⏸/▶ pauses and resumes, ⤢ opens the panel. Drag it up or down. It hides
+  while Clumsy itself or the panel is on screen.
 - **Quick Settings tile "Clumsy"**: add it by editing Quick Settings (the pencil icon). While the VPN
   is on, the tile shows *Impairing* or *Paused* and tapping it opens the panel. While the VPN is off,
   it shows *Off* and tapping it opens Clumsy. The shade has to close for the panel to be seen, and

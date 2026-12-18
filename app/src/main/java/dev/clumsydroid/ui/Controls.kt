@@ -64,6 +64,11 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.isImeVisible
 
 /**
  * Hardware-panel palettes. Every text/background pair meets WCAG AA (4.5:1 for text, 3:1 for
@@ -167,6 +172,8 @@ fun HwKey(
     fontSize: androidx.compose.ui.unit.TextUnit = 11.sp,
     hPad: Dp = 10.dp,
     alignStart: Boolean = false,
+    /** Drawn before the label, in the label's colour. */
+    icon: HwIcon? = null,
 ) {
     val p = LocalHw.current
     val interaction = remember { MutableInteractionSource() }
@@ -189,7 +196,8 @@ fun HwKey(
                 },
                 shape,
             )
-            .border(1.dp, if (on) p.accent else p.keyEdge, shape)
+            // Armed: chosen but not live (a direction of a function that is off), outlined in green.
+            .border(if (armed && !on) 1.5.dp else 1.dp, if (on || armed) p.accent else p.keyEdge, shape)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(horizontal = hPad),
         verticalAlignment = Alignment.CenterVertically,
@@ -200,11 +208,16 @@ fun HwKey(
             Led(true, flash = flash, color = p.keyOnLed)
             Spacer(Modifier.width(6.dp))
         }
+        val ink = if (on) p.keyOnText else if (armed) p.accent else p.textDim
+        if (icon != null) {
+            HwGlyph(icon, ink, 16.dp)
+            Spacer(Modifier.width(5.dp))
+        }
         // Shrinks rather than cuts the label when the key is narrow (small screen, large font).
         androidx.compose.foundation.text.BasicText(
             label,
             style = androidx.compose.ui.text.TextStyle(
-                color = if (on) p.keyOnText else if (armed) p.text.copy(alpha = 0.8f) else p.textDim,
+                color = ink,
                 fontSize = fontSize,
                 fontWeight = if (bold) FontWeight.Bold else FontWeight.Medium,
                 letterSpacing = 0.5.sp,
@@ -221,7 +234,12 @@ fun HwKey(
     }
 }
 
-enum class HwIcon { PAUSE, PLAY, STOP, CLOSE, LIST, HELP, REC, TRASH, SHARE, VIEW }
+enum class HwIcon {
+    PAUSE, PLAY, STOP, CLOSE, LIST, HELP, REC, TRASH, SHARE, VIEW,
+    // Lucide outlines (24 units): one per function, plus the row controls.
+    TIMER, BAN, GAUGE, COPY, SHUFFLE, ZAP, ROTATE, ACTIVITY, INFO, CHEVRON_DOWN, CHEVRON_UP, CHECK,
+    ARROW_DOWN, ARROW_UP, ARROW_UP_DOWN, EXPAND, EXTERNAL_LINK, CIRCLE_HELP,
+}
 
 private fun svgPaths(vararg d: String) = d.map { androidx.compose.ui.graphics.vector.PathParser().parsePathString(it).toPath() }
 
@@ -237,6 +255,33 @@ private val SHARE_PATHS by lazy {
 private val VIEW_PATHS by lazy {
     svgPaths("M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0",
         "M15 12a3 3 0 1 1-6 0a3 3 0 1 1 6 0")
+}
+
+private val LUCIDE by lazy {
+    mapOf(
+        HwIcon.TIMER to svgPaths("M10 2h4", "M12 14l3-3", "M20 14a8 8 0 1 1-16 0a8 8 0 1 1 16 0"),
+        HwIcon.BAN to svgPaths("M22 12a10 10 0 1 1-20 0a10 10 0 1 1 20 0", "M4.93 4.93l14.14 14.14"),
+        HwIcon.GAUGE to svgPaths("M12 14l4-4", "M3.34 19a10 10 0 1 1 17.32 0"),
+        HwIcon.COPY to svgPaths("M10 8h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2z",
+            "M4 16a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2"),
+        HwIcon.SHUFFLE to svgPaths("M2 18h1.4c1.3 0 2.5-.6 3.3-1.7l6.1-8.6c.7-1.1 2-1.7 3.3-1.7H22", "M18 2l4 4-4 4",
+            "M2 6h1.9c1.5 0 2.9.9 3.6 2.2", "M22 18h-5.9c-1.3 0-2.6-.7-3.3-1.8l-.5-.8", "M18 14l4 4-4 4"),
+        HwIcon.ZAP to svgPaths("M13 2L3 14h9l-1 8 10-12h-9l1-8z"),
+        HwIcon.ROTATE to svgPaths("M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8", "M3 3v5h5"),
+        HwIcon.ACTIVITY to svgPaths("M22 12h-4l-3 9L9 3l-3 9H2"),
+        HwIcon.INFO to svgPaths("M22 12a10 10 0 1 1-20 0a10 10 0 1 1 20 0", "M12 16v-4", "M12 8h.01"),
+        HwIcon.CHEVRON_DOWN to svgPaths("M6 9l6 6 6-6"),
+        HwIcon.CHEVRON_UP to svgPaths("M18 15l-6-6-6 6"),
+        HwIcon.CHECK to svgPaths("M20 6L9 17l-5-5"),
+        HwIcon.ARROW_DOWN to svgPaths("M12 4v16", "M19 13l-7 7-7-7"),
+        HwIcon.ARROW_UP to svgPaths("M12 20V4", "M5 11l7-7 7 7"),
+        HwIcon.EXTERNAL_LINK to svgPaths("M15 3h6v6", "M10 14 21 3",
+            "M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"),
+        HwIcon.CIRCLE_HELP to svgPaths("M22 12a10 10 0 1 1-20 0a10 10 0 1 1 20 0",
+            "M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3", "M12 17h.01"),
+        HwIcon.EXPAND to svgPaths("M15 3h6v6", "M9 21H3v-6", "M21 3l-7 7", "M3 21l7-7"),
+        HwIcon.ARROW_UP_DOWN to svgPaths("M21 16l-4 4-4-4", "M17 20V4", "M3 8l4-4 4 4", "M7 4v16"),
+    )
 }
 
 /** Small glyphs drawn on canvas, so no icon library is needed. */
@@ -279,6 +324,17 @@ fun HwGlyph(icon: HwIcon, color: Color, size: Dp = 12.dp) {
                         cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round)
                     val paths = when (icon) { HwIcon.TRASH -> TRASH_PATHS; HwIcon.SHARE -> SHARE_PATHS; else -> VIEW_PATHS }
                     for (path in paths) drawPath(path, color, style = st)
+                }
+            }
+            HwIcon.TIMER, HwIcon.BAN, HwIcon.GAUGE, HwIcon.COPY, HwIcon.SHUFFLE, HwIcon.ZAP, HwIcon.ROTATE,
+            HwIcon.ACTIVITY, HwIcon.INFO, HwIcon.EXTERNAL_LINK, HwIcon.CIRCLE_HELP, HwIcon.CHEVRON_DOWN, HwIcon.CHEVRON_UP, HwIcon.CHECK,
+            HwIcon.ARROW_DOWN, HwIcon.ARROW_UP, HwIcon.ARROW_UP_DOWN, HwIcon.EXPAND -> {
+                val k = w / 24f
+                scale(k, k, pivot = Offset.Zero) {
+                    val heavy = icon == HwIcon.CHECK || icon == HwIcon.ARROW_DOWN || icon == HwIcon.ARROW_UP || icon == HwIcon.ARROW_UP_DOWN
+                    val st = androidx.compose.ui.graphics.drawscope.Stroke(if (heavy) 3f else 2f,
+                        cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round)
+                    for (path in LUCIDE.getValue(icon)) drawPath(path, color, style = st)
                 }
             }
             HwIcon.CLOSE -> {
@@ -396,9 +452,11 @@ fun Led(on: Boolean, size: Dp = 7.dp, flash: Boolean = false, color: Color? = nu
 }
 
 /**
- * Figma-style value: a quiet box showing `prefix value unit` as text. Tap it to edit; Done or
- * leaving the field commits a valid value, anything else snaps back.
+ * Figma-style value: a quiet box showing `value unit` as text. Tap it to edit: the unit hides and
+ * a ✓ key appears on the right. ✓, Done, Back, closing the keyboard or leaving the field all
+ * commit; a value [accept] refuses (an empty one included) snaps back to the old one.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ValueField(
     label: String?,
@@ -412,9 +470,17 @@ fun ValueField(
     placeholder: String = "",
     /** Opens already editing, e.g. right after a key asked for the value. */
     autoEdit: Boolean = false,
+    height: Dp = 28.dp,
+    /** At the end while not editing, e.g. a CHANGE key; its own taps don't start an edit. */
+    trailing: (@Composable () -> Unit)? = null,
+    /** Inner side padding and text size, to match a neighbouring row (FILTER under TARGET). */
+    hPad: Dp = 7.dp,
+    fontSize: androidx.compose.ui.unit.TextUnit = androidx.compose.ui.unit.TextUnit.Unspecified,
 ) {
     val isText = text
-    val style = if (isText) Hw.Value else Hw.Number
+    val style = (if (isText) Hw.Value else Hw.Number).let {
+        if (fontSize == androidx.compose.ui.unit.TextUnit.Unspecified) it else it.copy(fontSize = fontSize)
+    }
     var editing by remember { mutableStateOf(autoEdit) }
     @Suppress("NAME_SHADOWING")
     var text by remember { mutableStateOf(TextFieldValue(value)) }
@@ -442,7 +508,7 @@ fun ValueField(
         Box(
             Modifier
                 .fillMaxWidth()
-                .height(28.dp)
+                .height(height)
                 .background(Hw.Field, shape)
                 .border(
                     1.dp,
@@ -459,7 +525,7 @@ fun ValueField(
                     hadFocus = false
                     editing = true
                 }
-                .padding(horizontal = 7.dp),
+                .padding(start = hPad, end = if (editing) 3.dp else hPad),
             contentAlignment = Alignment.CenterStart,
         ) {
             if (editing) {
@@ -470,6 +536,14 @@ fun ValueField(
                     focus.requestFocus()
                 }
                 DisposableEffect(Unit) { onDispose { keyFocus(false) } }
+                // Back with the keyboard up only hides it: that, too, ends the edit.
+                val ime = WindowInsets.isImeVisible
+                var imeShown by remember { mutableStateOf(false) }
+                LaunchedEffect(ime) {
+                    if (ime) imeShown = true else if (imeShown) commit()
+                }
+                // The floating panel has no back dispatcher; it ends edits by losing focus instead.
+                if (LocalOnBackPressedDispatcherOwner.current != null) BackHandler { commit() }
                 if (text.text.isEmpty() && placeholder.isNotEmpty()) {
                     Text(placeholder, style = style.copy(color = Hw.TextDim), maxLines = 1)
                 }
@@ -497,16 +571,32 @@ fun ValueField(
                                 if (it.isFocused) hadFocus = true else if (hadFocus) commit()
                             },
                     )
-                    Text(unit, style = style.copy(color = Hw.TextDim), maxLines = 1, softWrap = false)
+                    Spacer(Modifier.width(4.dp))
+                    val k = (height - 6.dp).coerceIn(20.dp, 30.dp)
+                    Box(
+                        Modifier
+                            .size(k)
+                            .background(LocalHw.current.keyOn, CircleShape)
+                            .semantics { contentDescription = "Done" }
+                            .clickable { commit() },
+                        contentAlignment = Alignment.Center,
+                    ) { HwGlyph(HwIcon.CHECK, LocalHw.current.keyOnText, k * 0.55f) }
                 }
             } else {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (value.isEmpty()) Text(placeholder, style = Hw.Value.copy(color = Hw.TextDim),
+                    if (value.isEmpty()) Text(placeholder, style = Hw.Value.copy(color = Hw.TextDim,
+                        fontSize = if (isText) style.fontSize else Hw.Value.fontSize),
                         maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                    else Text(value, style = style, modifier = Modifier.weight(1f, fill = false),
+                    // With a trailing key the text takes all the room, so the key stays at the end.
+                    else Text(value, style = style, modifier = Modifier.weight(1f, fill = trailing != null),
                         maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                     Spacer(Modifier.width(3.dp))
                     Text(unit, style = style.copy(color = Hw.TextDim), maxLines = 1, softWrap = false)
+                    if (trailing != null) {
+                        if (value.isEmpty()) Spacer(Modifier.weight(1f))
+                        Spacer(Modifier.width(8.dp))
+                        trailing()
+                    }
                 }
             }
         }

@@ -64,10 +64,14 @@ class FloatingPanel(
     private var root: Root? = null
 
     val isShown get() = root != null
+    private val _shown = kotlinx.coroutines.flow.MutableStateFlow(false)
+    /** Whether the panel is on screen, for the pill to step aside. */
+    val shown: kotlinx.coroutines.flow.StateFlow<Boolean> = _shown
 
     @SuppressLint("ClickableViewAccessibility")
     fun show() {
         if (root != null) return
+        dev.clumsydroid.usage.Usage.event("panel")
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -92,13 +96,21 @@ class FloatingPanel(
             }
         }
         r.owner.start()
-        wm.addView(r, params)
+        // The overlay permission can be taken away between the check and here.
+        try {
+            wm.addView(r, params)
+        } catch (e: RuntimeException) {
+            r.owner.stop()
+            return
+        }
         root = r
+        _shown.value = true
     }
 
     fun hide() {
         val r = root ?: return
         root = null
+        _shown.value = false
         r.owner.stop()
         wm.removeView(r)
     }
@@ -138,7 +150,7 @@ class FloatingPanel(
 }
 
 /** What ComposeView needs from a host that is not an activity. */
-private class OverlayOwner : LifecycleOwner, SavedStateRegistryOwner {
+internal class OverlayOwner : LifecycleOwner, SavedStateRegistryOwner {
     private val registry = LifecycleRegistry(this)
     private val saved = SavedStateRegistryController.create(this).apply { performRestore(null) }
     override val lifecycle: Lifecycle get() = registry

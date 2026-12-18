@@ -180,7 +180,7 @@ fun ListRow(
                     overflow = TextOverflow.Ellipsis)
                 Text(subtitle, style = Hw.Label, maxLines = 4, overflow = TextOverflow.Ellipsis)
             }
-            if (selected) Led(true, size = 6.dp)
+            if (selected && trailing == null) Led(true, size = 6.dp)
             trailing?.invoke(this)
         }
     }

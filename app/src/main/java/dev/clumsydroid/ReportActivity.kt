@@ -16,6 +16,7 @@ class ReportActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) dev.clumsydroid.usage.Usage.event("report_open")
         // Only a bare file name from our own reports folder.
         val name = intent.getStringExtra(EXTRA_NAME)?.takeIf { it.endsWith(".html") && '/' !in it }
         val file = name?.let { File(ReportFiles.dir(filesDir), it) }?.takeIf { it.isFile }

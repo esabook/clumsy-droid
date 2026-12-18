@@ -5,6 +5,7 @@ import dev.clumsydroid.impair.ClumsyConfig
 import dev.clumsydroid.impair.Impairer
 import dev.clumsydroid.impair.SavedProfiles
 import dev.clumsydroid.impair.SavedScenarios
+import dev.clumsydroid.usage.Usage
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -41,6 +42,43 @@ object Settings {
         SavedScenarios.set(SavedScenarios.fromJson(
             prefs(c).getString("scenarios", null)?.let { runCatching { JSONArray(it) }.getOrNull() }))
         Impairer.setFixedSeed(prefs(c).getLong("seed", 0))
+        _autoRecord.value = prefs(c).getBoolean("auto_record", false)
+        _saveReports.value = prefs(c).getBoolean("save_reports", true)
+        val usage = prefs(c).getString("usage", null)
+        applyUsage(if (usage == null) null else usage == "yes", prefs(c).getString("usage_id", "") ?: "")
+    }
+
+    /** The user's answer about usage data: true, false, or null (not asked yet). */
+    fun setUsage(c: Context, yes: Boolean) {
+        applyUsage(yes, "")
+        prefs(c).edit().putString("usage", if (yes) "yes" else "no").putString("usage_id", Usage.installId).apply()
+        if (!yes) Usage.clear(c.filesDir)
+    }
+
+    private fun applyUsage(yes: Boolean?, id: String) {
+        Usage.setConsent(yes, id)
+        if (Usage.available) runCatching {
+            org.acra.ACRA.errorReporter.setEnabled(yes == true)
+            org.acra.ACRA.errorReporter.putCustomData("install", Usage.installId)
+        }
+    }
+
+    private val _autoRecord = MutableStateFlow(false)
+    /** Start a capture with every VPN session. */
+    val autoRecord: StateFlow<Boolean> = _autoRecord
+
+    private val _saveReports = MutableStateFlow(true)
+    /** Save an HTML report when the VPN stops. */
+    val saveReports: StateFlow<Boolean> = _saveReports
+
+    fun setAutoRecord(c: Context, on: Boolean) {
+        _autoRecord.value = on
+        prefs(c).edit().putBoolean("auto_record", on).apply()
+    }
+
+    fun setSaveReports(c: Context, on: Boolean) {
+        _saveReports.value = on
+        prefs(c).edit().putBoolean("save_reports", on).apply()
     }
 
     /** [seed] > 0: every run uses it; 0: a new seed each run. */

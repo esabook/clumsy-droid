@@ -308,7 +308,7 @@ object ScenarioRunner {
      * so a status read right after already shows it.
      */
     @Synchronized
-    fun start(name: String, steps: List<Step>, loops: Int = 1, seed: Long? = null) {
+    fun start(name: String, steps: List<Step>, loops: Int = 1, seed: Long? = null, again: Boolean = false) {
         job?.cancel()
         val gen = ++generation
         val runs = loops.coerceIn(1, Scenario.MAX_LOOPS)
@@ -317,6 +317,7 @@ object ScenarioRunner {
         skip.set(false)
         _last.value = Run(name, steps, runs, s)
         Report.mark("▶ $name" + (if (runs > 1) " ×$runs" else "") + " · seed $s")
+        dev.clumsydroid.usage.Usage.scenario(name, steps, runs, Impairer.fixedSeed.value > 0, again)
         val loopMs = steps.sumOf { it.ms }
         job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             var finished = false
@@ -375,13 +376,14 @@ object ScenarioRunner {
     fun next(): Boolean {
         if (_state.value == null) return false
         skip.set(true)
+        dev.clumsydroid.usage.Usage.event("next")
         return true
     }
 
     /** Runs the last scenario again, with the same steps, loops and seed; false if there is none. */
     fun again(): Boolean {
         val r = _last.value ?: return false
-        start(r.name, r.steps, r.loops, r.seed)
+        start(r.name, r.steps, r.loops, r.seed, again = true)
         return true
     }
 
@@ -393,6 +395,9 @@ object ScenarioRunner {
         job = null
         Impairer.override = null
         _state.value = null
-        if (was != null) Report.mark("■ ${was.name} cancelled")
+        if (was != null) {
+            Report.mark("■ ${was.name} cancelled")
+            dev.clumsydroid.usage.Usage.event("scenario_cancel")
+        }
     }
 }

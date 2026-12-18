@@ -28,6 +28,7 @@ proxy or changes to the app under test.
 - [AI agents & adb control](docs/automation.md)
 - [FAQ](docs/faq.md)
 - [How it works](docs/how-it-works.md): architecture, differences from clumsy, limitations
+- [Privacy](docs/privacy.md): the opt-in usage data, and what is never sent
 
 ## License
 

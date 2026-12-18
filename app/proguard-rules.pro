@@ -10,3 +10,9 @@
     public static int v(...);
     public static int d(...);
 }
+
+# ACRA creates its plugins, senders and config builders by reflection (ServiceLoader and
+# Class.newInstance): keep their no-argument constructors.
+-keep class * implements org.acra.plugins.Plugin { <init>(); }
+-keep class * implements org.acra.sender.ReportSenderFactory { <init>(); }
+-keepclassmembers class org.acra.** { <init>(); }

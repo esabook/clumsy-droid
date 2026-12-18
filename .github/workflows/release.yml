@@ -43,6 +43,10 @@ jobs:
             "$PWD/release.jks" "$KEYSTORE_PASSWORD" "$KEY_ALIAS" "$KEY_PASSWORD" > keystore.properties
 
       - name: Test and build
+        env:
+          # Opt-in usage data server (server/README.md); empty secrets build without it.
+          CLUMSY_USAGE_URL: ${{ secrets.CLUMSY_USAGE_URL }}
+          CLUMSY_USAGE_TOKEN: ${{ secrets.CLUMSY_USAGE_TOKEN }}
         run: ./gradlew --no-daemon testDebugUnitTest assembleRelease
 
       - name: Publish

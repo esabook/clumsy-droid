@@ -10,9 +10,11 @@ import android.content.pm.ServiceInfo
 import android.provider.Settings as SystemSettings
 import dev.clumsydroid.impair.Capture
 import dev.clumsydroid.impair.ScenarioRunner
+import dev.clumsydroid.usage.Usage
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import dev.clumsydroid.ui.FloatingPanel
+import dev.clumsydroid.ui.FloatingPill
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -76,7 +78,7 @@ class ClumsyVpnService : VpnService(), ProtectSocket {
         private var tunnel: TunThread? = null
 
         /** Resets every open connection of the target app, as when the device changes network. */
-        fun cutAll(): Boolean = tunnel?.let { it.cutAll(); Report.mark("Cut all connections"); true } ?: false
+        fun cutAll(): Boolean = tunnel?.let { it.cutAll(); Report.mark("Cut all connections"); Usage.event("cut"); true } ?: false
 
         /** [targets] empty means every app except clumsy-droid. Call after VpnService.prepare(). */
         fun start(context: Context, targets: List<String>) {
@@ -93,8 +95,14 @@ class ClumsyVpnService : VpnService(), ProtectSocket {
 
         /** Pause bypasses every function without dropping the tunnel or its connections. */
         fun setPaused(context: Context, paused: Boolean) {
+            if (Impairer.paused != paused && paused) Usage.event("pause")
             Impairer.paused = paused
         }
+
+        private val _appVisible = MutableStateFlow(false)
+        /** Clumsy's own screen is in front: the pill hides, the app has the same keys. */
+        val appVisible: StateFlow<Boolean> = _appVisible
+        fun setAppVisible(visible: Boolean) { _appVisible.value = visible }
 
         /** Shows the floating panel (Quick Settings tile). */
         fun showPanel(context: Context) {
@@ -120,6 +128,13 @@ class ClumsyVpnService : VpnService(), ProtectSocket {
             onStop = { exit() })
     }
 
+    private val pill by lazy {
+        FloatingPill(this,
+            onPause = { setPaused(this, it) },
+            onExpand = { if (SystemSettings.canDrawOverlays(this)) panel.show() })
+    }
+    private var pillJob: kotlinx.coroutines.Job? = null
+
     private var tun: ParcelFileDescriptor? = null
     private var thread: TunThread? = null
 
@@ -139,7 +154,8 @@ class ClumsyVpnService : VpnService(), ProtectSocket {
     }
 
     private fun startTunnel(targets: List<String>) {
-        stopTunnel()
+        // REC pressed before Start (or a restart for new targets) keeps recording.
+        stopTunnel(keepCapture = true)
         Settings.load(this)
         ProtectSocketHolder.setProtectSocket(this)
         val builder = Builder()
@@ -178,6 +194,9 @@ class ClumsyVpnService : VpnService(), ProtectSocket {
         Impairer.resetCounters()
         Impairer.reseed(Impairer.newSeed())
         Report.start(reportMeta(targets))
+        if (Settings.autoRecord.value && Capture.state.value == null) Capture.start(filesDir)
+        Usage.start(targets)
+        Usage.config(Impairer.config)
         dev.clumsydroid.impair.Hosts.clear()
         Log.i(TAG, "tunnel up, network IPv6: $ipv6")
         thread = TunThread(fd).also { it.ipv6Upstream = ipv6; it.start() }
@@ -187,6 +206,18 @@ class ClumsyVpnService : VpnService(), ProtectSocket {
         Impairer.paused = false
         _running.value = true
         goForeground()
+        watchPill()
+    }
+
+    /** The pill shows over other apps: not over Clumsy itself, and not while the panel is open. */
+    private fun watchPill() {
+        pillJob?.cancel()
+        pillJob = scope.launch {
+            combine(appVisible, panel.shown, _running) { app, open, run -> run && !app && !open }
+                .collect { want ->
+                    if (want && SystemSettings.canDrawOverlays(this@ClumsyVpnService)) pill.show() else pill.hide()
+                }
+        }
     }
 
     private fun exit() {
@@ -217,6 +248,7 @@ class ClumsyVpnService : VpnService(), ProtectSocket {
                 Capture.state.map { it?.file }.distinctUntilChanged()) { _, _, _, _, _ -> }
                 .collect {
                     if (_running.value) notifyStatus()
+                    Usage.config(Impairer.config)
                     PanelTileService.refresh(this@ClumsyVpnService)
                 }
         }
@@ -280,11 +312,17 @@ class ClumsyVpnService : VpnService(), ProtectSocket {
             .build()
     }
 
-    private fun stopTunnel() {
-        Report.stop()?.let { ReportFiles.saveAsync(filesDir, it) }
+    private fun stopTunnel(keepCapture: Boolean = false) {
+        Report.stop()?.let { if (Settings.saveReports.value) ReportFiles.saveAsync(filesDir, it) }
+        Usage.stop(usageMeta())?.let { summary ->
+            val dir = filesDir
+            Thread({ Usage.enqueue(dir, summary); Usage.flush(dir) }, "usage-send").apply { isDaemon = true }.start()
+        }
         unwatchNetwork()
         ScenarioRunner.cancel()
-        Capture.stop()
+        if (!keepCapture) Capture.stop()
+        pillJob?.cancel(); pillJob = null
+        pill.hide()
         tunnel = null
         thread?.stopThread()
         thread = null
@@ -400,4 +438,10 @@ class ClumsyVpnService : VpnService(), ProtectSocket {
     private fun scenarioLine(s: ScenarioRunner.State): String =
         "${s.name}" + (if (s.loops > 1) " ${s.loop + 1}/${s.loops}" else "") +
             ": ${s.step} (${s.index + 1}/${s.total})" + (if (s.paused) " · paused" else "")
+
+    private fun usageMeta() = Usage.Meta(
+        appVersion = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "?" } catch (_: Exception) { "?" },
+        appCode = BuildConfig.VERSION_CODE, sdk = Build.VERSION.SDK_INT,
+        device = "${Build.MANUFACTURER} ${Build.MODEL}",
+    )
 }
