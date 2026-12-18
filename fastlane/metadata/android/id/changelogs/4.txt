@@ -1,0 +1,3 @@
+• Kini open source dengan lisensi GPL-3.0
+• Siap untuk F-Droid dan IzzyOnDroid: metadata toko, tanpa blok dependency-info
+• Bantuan di aplikasi membuka manual

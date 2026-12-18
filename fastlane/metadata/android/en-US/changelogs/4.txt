@@ -1,0 +1,3 @@
+• Now open source under GPL-3.0
+• Ready for F-Droid and IzzyOnDroid: store metadata, no dependency-info block
+• In-app help opens the manual
