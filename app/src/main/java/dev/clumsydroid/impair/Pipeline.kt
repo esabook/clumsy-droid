@@ -41,6 +41,8 @@ class Pipeline(
     private var oodHeld: Entry? = null
     private var bandwidthBusyUntil = 0.0
     private var lagLast = 0L
+    /** Where Tamper's byte pattern continues (clumsy cycles it across packets). Lock held. */
+    private var tamperIx = 0
 
     // Every random choice, under [lock]; seeded from Impairer.seed so a run can be repeated.
     private var rnd = java.util.Random()
@@ -167,14 +169,16 @@ class Pipeline(
             Impairer.hit(Fn.DUPLICATE); cfg.dupCount
         } else 1
 
+        // Copies start from the bytes as they arrived: copy 0 is tampered in place below.
+        val pristine = if (copies > 1) e.data.copyOf() else e.data
         repeat(copies) { i ->
-            var data = if (i == 0) e.data else e.data.copyOf()
+            var data = if (i == 0) e.data else pristine.copyOf()
             var pAt = at
 
             if (info != null && cfg.sw(Fn.TAMPER).appliesTo(dir) && info.payloadLen > 0 && chance(cfg.tamperChance)) {
                 Impairer.hit(Fn.TAMPER)
                 val good = if (retransmits && !cfg.tamperChecksum) data.copyOf() else null
-                PacketInfo.tamper(data, info)
+                tamperIx = PacketInfo.tamper(data, info, tamperIx)
                 if (cfg.tamperChecksum) {
                     PacketInfo.fixTransportChecksum(data, info)
                 } else if (dir == Direction.OUTBOUND) {

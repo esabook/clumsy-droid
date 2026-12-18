@@ -134,6 +134,32 @@ class PipelineTest {
     }
 
     @Test
+    fun duplicatesAreTamperedIndependently() {
+        val p = pipeline(Direction.INBOUND, only(Fn.TAMPER, only(Fn.DUPLICATE)).copy(dupChance = 100.0, dupCount = 3, tamperChance = 100.0))
+        val original = tcp(1, payloadLen = 40)
+        p.submit(original.copyOf())
+        waitFor(3)
+        assertEquals(3, delivered.size)
+        for (d in delivered) {
+            assertTrue(checksumValid(d.data))
+            // Each copy differs from the original in the payload's middle quarter only (10 bytes),
+            // not in a copy of an already tampered packet.
+            val changed = d.data.indices.filter { it != 36 && it != 37 && d.data[it] != original[it] }
+            assertEquals(changed.toString(), 10, changed.size)
+        }
+    }
+
+    @Test
+    fun tamperPatternContinuesPerPipeline() {
+        val a = tcp(1, payloadLen = 40)
+        val b = a.copyOf()
+        val info = PacketInfo.parse(a)!!
+        assertEquals(10, PacketInfo.tamper(a, info, 0))
+        assertEquals(13, PacketInfo.tamper(b, info, 3))
+        assertFalse(a.contentEquals(b))
+    }
+
+    @Test
     fun resetSetsRstFlag() {
         val p = pipeline(Direction.INBOUND, only(Fn.RESET).copy(resetChance = 100.0))
         p.submit(tcp(1))
