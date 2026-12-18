@@ -77,12 +77,26 @@ The **Profiles** tab (also opened by the key at the end of the NETWORK row) also
   network).
 - **Scenarios** step through presets over time: *Elevator ride* (4G 20s → Offline 15s → 4G 20s),
   *Train through a tunnel* (4G → 2G → Offline → 3G), *Flaky Wi-Fi*, *Wi-Fi to mobile handover*
-  (weak Wi-Fi → cut connections → 4G). The NETWORK row shows the running step and a countdown;
-  CANCEL stops it. Your own settings are never changed and apply again when it ends.
-  Make your own with **+ New scenario** under the list: give it a name, pick how long each step
-  holds, then tap networks (or *Cut connections*) in the order they should happen; UNDO removes the
-  last step. The same name replaces it; the bin key (tapped twice) deletes it. Over adb the same
-  steps are written `4g:10,offline:5,cut`.
+  (weak Wi-Fi → cut connections → 4G). Each row shows the steps and the total time.
+  While one runs, the NETWORK row, the floating panel and the notification show the loop, the step,
+  the time left and the next step. **Pause** freezes the countdown too, and resume carries on with
+  the time that was left. NEXT ends the current step early. CANCEL stops the run. Your own settings
+  are never changed and apply again when it ends.
+  When it ends, **Last run** offers RUN AGAIN: the same steps, loops and seed.
+  Make your own with **+ New scenario** under the list:
+  - give it a name and pick how long each new step lasts;
+  - tap networks, saved profiles, *Custom values* (RTT, jitter, loss, down and up speed) or
+    *Cut connections*, in the order they should happen;
+  - ▲ ▼ reorder the steps and ✕ removes one;
+  - **Repeat** runs the steps 1 to 99 times and shows the total time.
+
+  EDIT opens a saved scenario again; COPY starts a new one from a built-in. The same name replaces
+  it, and the bin key (tapped twice) deletes it. Over adb the same steps are written
+  `4g:10,rtt=600/loss=3:20,cut`.
+- **Random seed**: drop, jitter and the other random choices follow a seed. Each run takes a new
+  one, shown on the run and in its report. Turn on **Fixed seed** to reuse one, so the same traffic
+  meets the same losses and delays again. Real traffic never repeats exactly (timing,
+  retransmits), so expect closely matching runs, not identical ones.
 - **IP version**: *IPv4 only* behaves like a network without IPv6: IPv6 is dropped and DNS AAAA
   lookups are answered empty, to test that the app works on IPv4-only networks. The NETWORK row
   shows *IPv4 only* while it is on.

@@ -2,7 +2,6 @@ package dev.clumsydroid.impair
 
 import android.util.Log
 import java.util.PriorityQueue
-import java.util.concurrent.ThreadLocalRandom
 
 /**
  * Applies clumsy's functions to the packets of one direction, then hands them to [sink]
@@ -43,6 +42,20 @@ class Pipeline(
     private var bandwidthBusyUntil = 0.0
     private var lagLast = 0L
 
+    // Every random choice, under [lock]; seeded from Impairer.seed so a run can be repeated.
+    private var rnd = java.util.Random()
+    private var rndEpoch = -1
+
+    /** The random sequence, started over when Impairer is reseeded. Lock held. */
+    private fun rng(): java.util.Random {
+        val e = Impairer.seedEpoch
+        if (e != rndEpoch) {
+            rndEpoch = e
+            rnd = java.util.Random(Impairer.seed * 31 + dir.ordinal)
+        }
+        return rnd
+    }
+
     private val worker = Thread(::loop, "clumsy-$name")
 
     fun start() = worker.start()
@@ -78,7 +91,7 @@ class Pipeline(
             var at = born
             if (lag) {
                 val j = cfg.lagJitterMs
-                val delay = if (j > 0) cfg.lagMs + ThreadLocalRandom.current().nextInt(-j, j + 1) else cfg.lagMs
+                val delay = if (j > 0) cfg.lagMs + rng().nextInt(2 * j + 1) - j else cfg.lagMs
                 // Jitter never reorders: a packet waits for the one before it, like on a real link.
                 at = maxOf(at + delay.coerceAtLeast(0), lagLast)
                 lagLast = at
@@ -220,7 +233,7 @@ class Pipeline(
     }
 
     private fun chance(pct: Double): Boolean =
-        pct >= 100.0 || (pct > 0.0 && ThreadLocalRandom.current().nextDouble(100.0) < pct)
+        pct >= 100.0 || (pct > 0.0 && rng().nextDouble() * 100.0 < pct)
 
     /** Time a TCP sender needs to recover a lost segment: 200 ms RTO doubling per repeated loss. */
     private fun retransmitDelay(lossPct: Double, maxTries: Int = 6): Double {

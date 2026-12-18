@@ -35,6 +35,9 @@ adb shell am broadcast -n $C/.ControlReceiver -a resume
 # Timed events and scenarios (VPN must be running); your config comes back afterwards
 adb shell am broadcast -n $C/.ControlReceiver -a scenario --es scenario elevator
 adb shell am broadcast -n $C/.ControlReceiver -a scenario --es steps "4g:10,offline:5,cut,3g:20" --es name Commute
+adb shell am broadcast -n $C/.ControlReceiver -a scenario --es scenario tunnel --es loops 3 --es seed 1234
+adb shell am broadcast -n $C/.ControlReceiver -a next      # end the current step early
+adb shell am broadcast -n $C/.ControlReceiver -a again     # repeat the last run: same steps, loops, seed
 adb shell am broadcast -n $C/.ControlReceiver -a cancel    # stop the running scenario
 adb shell am broadcast -n $C/.ControlReceiver -a cut       # TCP reset on every open connection, now
 
@@ -116,10 +119,15 @@ adb shell am broadcast -n $C/.ControlReceiver -a set --es filter "'udp and not p
   the VPN; `lag 300` on both directions adds ~600 ms per ping).
 - Compare with `pause`/`resume` instead of stop/start: connections stay open.
 - `status` has `"profile"`: the preset key (or saved profile name) the config matches, or `"custom"`;
-  and `"scenario"`: `null`, or `{"name","step","of","now","remaining_s"}` while one runs. During a
-  scenario, `config` still shows your own settings; the step's preset is what is applied.
-- `status` has `"capture"`: `null`, or `{"file","packets","bytes"}` while recording.
-- `steps` accepts preset keys and saved profile names (`<name>:<seconds>`, decimals allowed) and `cut`.
+  and `"scenario"`: `null`, or `{"name","step","of","now","remaining_s","loop","loops","next",
+  "total_remaining_s","paused","seed"}` while one runs. During a scenario, `config` still shows your
+  own settings; the step's preset is what is applied. `pause` freezes the scenario's countdown.
+- `status` has `"seed"` (of the random choices now) and `"fixed_seed"` (`null`, or the seed every run
+  uses: `set --es seed <n>`, `seed=auto` clears it). Quote the seed when reporting a failure, so the
+  run can be repeated with `scenario ... --es seed <n>`.
+- `status` has `"capture"`: `null`, or `{"file","uri","packets","bytes"}` while recording.
+- `steps` accepts preset keys and saved profile names (`<name>:<seconds>`, decimals allowed), custom
+  values (`rtt=600/jitter=100/loss=3/down=400/up=200:<seconds>`, any subset) and `cut`; `loops` 1–99.
 - `scenario=` also takes the name of a scenario the user saved in the app.
 - `ipv6=off` (config `"ipv4Only":true`) drops IPv6 and answers AAAA empty; presets keep it, like the filter.
 

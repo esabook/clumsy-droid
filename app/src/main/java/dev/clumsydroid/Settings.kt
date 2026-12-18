@@ -40,15 +40,22 @@ object Settings {
             prefs(c).getString("profiles", null)?.let { runCatching { JSONArray(it) }.getOrNull() }))
         SavedScenarios.set(SavedScenarios.fromJson(
             prefs(c).getString("scenarios", null)?.let { runCatching { JSONArray(it) }.getOrNull() }))
+        Impairer.setFixedSeed(prefs(c).getLong("seed", 0))
     }
+
+    /** [seed] > 0: every run uses it; 0: a new seed each run. */
+    fun setSeed(c: Context, seed: Long) {
+        Impairer.setFixedSeed(seed)
+        prefs(c).edit().putLong("seed", Impairer.fixedSeed.value).apply()
+    }
+
+    /** Saves a scenario made in the app; returns an error message, or null. */
+    fun saveScenario(c: Context, name: String, steps: List<dev.clumsydroid.impair.Step>, loops: Int): String? =
+        SavedScenarios.putSteps(name, steps, loops) ?: run { storeScenarios(c, SavedScenarios.list.value); null }
 
     fun saveProfile(c: Context, name: String, cfg: ClumsyConfig) = storeProfiles(c, SavedProfiles.put(name, cfg))
 
     fun deleteProfile(c: Context, name: String) = storeProfiles(c, SavedProfiles.remove(name))
-
-    /** Saves `name = steps`; returns an error message, or null. */
-    fun saveScenario(c: Context, text: String): String? =
-        SavedScenarios.putText(text) ?: run { storeScenarios(c, SavedScenarios.list.value); null }
 
     fun deleteScenario(c: Context, name: String) = storeScenarios(c, SavedScenarios.remove(name))
 
@@ -69,12 +76,15 @@ object Settings {
         .put("config", JSONObject(Impairer.config.toJson()))
         .put("profiles", SavedProfiles.toJson())
         .put("scenarios", SavedScenarios.toJson())
+        .put("seed", Impairer.fixedSeed.value)
         .toString(2)
 
     /** A parsed setup file; [hasTarget] false when it names no target (the current one is kept). */
     class Setup(
         val config: ClumsyConfig?, val targets: List<String>, val hasTarget: Boolean,
         val profiles: List<SavedProfiles.Saved>, val scenarios: List<SavedScenarios.Saved> = emptyList(),
+        /** The file's fixed seed, null when it has none. */
+        val seed: Long? = null,
     )
 
     /** Reads a file written by [exportSetup]; returns the setup or an error message. */
@@ -88,6 +98,7 @@ object Settings {
             targets, o.has("targets") || o.has("target"),
             SavedProfiles.fromJson(o.optJSONArray("profiles")),
             SavedScenarios.fromJson(o.optJSONArray("scenarios")),
+            if (o.has("seed")) o.optLong("seed", 0).coerceAtLeast(0) else null,
         ) to null
     }
 
@@ -113,6 +124,7 @@ object Settings {
         val scenarios = SavedScenarios.merge(SavedScenarios.list.value, setup.scenarios)
         SavedScenarios.set(scenarios)
         storeScenarios(c, scenarios)
+        setup.seed?.let { setSeed(c, it) }
         return null
     }
 

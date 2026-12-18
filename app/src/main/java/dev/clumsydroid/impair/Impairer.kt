@@ -34,6 +34,37 @@ object Impairer {
     @Volatile
     private var compiled: Pair<String, Filter?> = "" to null
 
+    private val _fixedSeed = MutableStateFlow(0L)
+    /** The seed every run uses, or 0 for a new one each time. Persisted by Settings. */
+    val fixedSeed: StateFlow<Long> = _fixedSeed
+    fun setFixedSeed(seed: Long) { _fixedSeed.value = seed.coerceAtLeast(0) }
+
+    /** Seed of the random choices (drop, jitter, ...) now in use; see [reseed]. */
+    @Volatile
+    var seed: Long = 0
+        private set
+
+    /** Bumped by [reseed]; each pipeline starts its random sequence over when it changes. */
+    @Volatile
+    var seedEpoch: Int = 0
+        private set
+
+    /**
+     * The fixed seed, or a new one of seven digits. SecureRandom: ThreadLocalRandom starts from the
+     * same state in every app process (all are forked from the zygote), so its first draw repeats.
+     */
+    fun newSeed(): Long = _fixedSeed.value.takeIf { it > 0 }
+        ?: (1_000_000 + seeds.nextInt(9_000_000)).toLong()
+
+    private val seeds by lazy { java.security.SecureRandom() }
+
+    /** Starts the pipelines' random sequences over from [s]: the same seed gives the same decisions. */
+    @Synchronized
+    fun reseed(s: Long) {
+        seed = s
+        seedEpoch++
+    }
+
     /** Whether the functions apply to this packet; false means it passes untouched. */
     fun inScope(cfg: ClumsyConfig, b: ByteArray, dir: Direction): Boolean {
         if (cfg.filter.isEmpty()) return true

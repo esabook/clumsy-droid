@@ -49,7 +49,11 @@ adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a pause    # atau: r
 # Event dan skenario (VPN harus aktif); status menampilkan yang berjalan di "scenario"
 adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a scenario --es scenario elevator
 adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a scenario --es steps "4g:10,offline:5,cut,3g:20"
+adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a scenario --es scenario elevator --es loops 5 --es seed 1234
+adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a next     # akhiri langkah saat ini lebih awal
+adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a again    # run terakhir: langkah, loop, seed sama
 adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a cancel
+adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a set --es seed 1234   # untuk tiap run; seed=auto membatalkan
 adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a cut      # reset semua koneksi terbuka sekarang
 
 # Rekam paket; status menampilkan file-nya di "capture"
@@ -92,8 +96,9 @@ adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a set --es filter "'
 ```
 
 Key skenario: `offline-10s`, `2g-60s`, `cut`, `elevator`, `tunnel`, `flaky-wifi`, `handover`, atau nama
-skenario yang Anda simpan. `steps` berisi `<preset atau profil tersimpan>:<detik>` dan `cut`, dipisah
-koma.
+skenario yang Anda simpan. `steps` berisi `<preset atau profil tersimpan>:<detik>`,
+`rtt=<ms>/jitter=<ms>/loss=<persen>/down=<kbps>/up=<kbps>:<detik>` (nilai mana saja) dan `cut`,
+dipisah koma. `loops` bernilai 1 sampai 99. `pause` juga membekukan hitung mundur skenario.
 
 **Paralel:** Android hanya mengizinkan satu VPN aktif per perangkat, jadi konfigurasi bersifat global.
 Untuk beberapa agent sekaligus, beri setiap agent emulator/perangkat sendiri (`adb -s <serial>`).

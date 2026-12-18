@@ -43,6 +43,11 @@ import dev.clumsydroid.impair.SavedProfiles
 import dev.clumsydroid.impair.SavedScenarios
 import dev.clumsydroid.impair.ScenarioRunner
 import dev.clumsydroid.impair.Scenarios
+import dev.clumsydroid.impair.Scenario
+import dev.clumsydroid.impair.Step
+import dev.clumsydroid.impair.Impairer
+import dev.clumsydroid.impair.durationText
+import androidx.compose.runtime.LaunchedEffect
 
 /**
  * Network presets, the user's saved profiles, one-shot events and scenarios, and (in the
@@ -62,13 +67,31 @@ fun NetworkPage(
     val scenario by ScenarioRunner.state.collectAsState()
     val saved by SavedProfiles.list.collectAsState()
     val savedScenarios by SavedScenarios.list.collectAsState()
+    val last by ScenarioRunner.last.collectAsState()
+    val fixedSeed by Impairer.fixedSeed.collectAsState()
     var armed by remember { mutableStateOf<String?>(null) }
+    // What the builder edits: a saved scenario, a copy of a built-in one, or null for a new one.
+    var draft by remember { mutableStateOf<Draft?>(null) }
 
     PageFrame(if (onBack == null) "Profiles" else "Network", onBack, embedded) {
-        scenario?.let { s ->
+        val s = scenario
+        if (s != null) {
             PageGroup("Running") {
-                ListRow("▶ ${s.name}", "${s.index + 1}/${s.total} · ${s.step} · ${countdown(s.stepEndsAt)}", true, null) {
-                    HwKey("CANCEL", false, { ScenarioRunner.cancel() }, led = false, fontSize = 10.sp, hPad = 10.dp, height = 28.dp)
+                val loop = if (s.loops > 1) "Loop ${s.loop + 1}/${s.loops} · " else ""
+                ListRow((if (s.paused) "⏸ " else "▶ ") + s.name,
+                    "${loop}step ${s.index + 1}/${s.total} · ${s.step} · ${scenarioLeft(s)}\n" +
+                        (s.next?.let { "Next: $it · " } ?: "Last step · ") + "${clockLeft(s, total = true)} in all · seed ${s.seed}",
+                    true, null) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        HwKey("NEXT", false, { ScenarioRunner.next() }, led = false, fontSize = 10.sp, hPad = 10.dp, height = 28.dp)
+                        HwKey("CANCEL", false, { ScenarioRunner.cancel() }, led = false, fontSize = 10.sp, hPad = 10.dp, height = 28.dp)
+                    }
+                }
+            }
+        } else last?.let { l ->
+            PageGroup("Last run", if (running) "Runs it again with the same steps, loops and seed." else "Start the VPN to run it again.") {
+                ListRow("↻ ${l.name}", (if (l.loops > 1) "×${l.loops} · " else "") + "seed ${l.seed}", false, null) {
+                    if (running) HwKey("RUN AGAIN", false, { ScenarioRunner.again() }, led = false, fontSize = 10.sp, hPad = 10.dp, height = 28.dp)
                 }
             }
         }
@@ -103,20 +126,43 @@ fun NetworkPage(
             }
         }
 
-        PageGroup("Scenarios", note ?: "Steps through presets over time, then restores your settings.") {
-            for (s in Scenarios.all.filter { !it.event }) {
-                ListRow(s.name, s.summary, scenario?.name == s.name, { ScenarioRunner.start(s.name, s.steps) }, enabled = running)
+        PageGroup("Scenarios", note ?: "Steps through networks over time, then restores your settings. COPY makes one your own.") {
+            for (sc in Scenarios.all.filter { !it.event }) {
+                ListRow(sc.name, scenarioSummary(sc), scenario?.name == sc.name,
+                    { ScenarioRunner.start(sc.name, sc.steps, sc.loops) }, enabled = running) {
+                    HwKey("COPY", false, { draft = Draft("", "", sc.steps, sc.loops) }, led = false, fontSize = 9.sp, hPad = 8.dp, height = 28.dp)
+                }
             }
             for (sv in savedScenarios) {
                 val sc = Scenarios.find(sv.name)
-                ListRow(sv.name, sc?.summary ?: "a profile is missing: ${sv.steps}", scenario?.name == sv.name,
-                    { sc?.let { ScenarioRunner.start(it.name, it.steps) } }, enabled = running && sc != null) {
-                    ConfirmKey(HwIcon.TRASH, "DELETE", armed == "sc:${sv.name}",
-                        { on -> armed = if (on) "sc:${sv.name}" else null }, { Settings.deleteScenario(context, sv.name) },
-                        danger = true, height = 28.dp)
+                ListRow(sv.name, sc?.let(::scenarioSummary) ?: "a profile is missing: ${sv.steps}", scenario?.name == sv.name,
+                    { sc?.let { ScenarioRunner.start(it.name, it.steps, it.loops) } }, enabled = running && sc != null) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (sc != null) HwKey("EDIT", false, { draft = Draft(sv.name, sv.name, sc.steps, sc.loops) },
+                            led = false, fontSize = 9.sp, hPad = 8.dp, height = 28.dp)
+                        ConfirmKey(HwIcon.TRASH, "DELETE", armed == "sc:${sv.name}",
+                            { on -> armed = if (on) "sc:${sv.name}" else null }, { Settings.deleteScenario(context, sv.name) },
+                            danger = true, height = 28.dp)
+                    }
                 }
             }
-            ScenarioBuilder(saved.map { it.name })
+            ScenarioBuilder(saved.map { it.name }, draft, onDraft = { draft = it })
+        }
+
+        PageGroup("Random seed", "Drop, jitter and the other random choices follow a seed. The same seed repeats " +
+            "the same decisions for the same traffic; each run's seed is in its report.") {
+            ListRow("Fixed seed", if (fixedSeed > 0) "Every run uses seed $fixedSeed" else "Off: each run takes a new seed",
+                fixedSeed > 0, {
+                    Settings.setSeed(context, if (fixedSeed > 0) 0 else Impairer.seed.takeIf { it > 0 } ?: Impairer.newSeed())
+                })
+            if (fixedSeed > 0) Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                ValueField("Seed", fixedSeed.toString(), "", { t ->
+                    val v = t.trim().toLongOrNull()
+                    if (v == null || v <= 0) { TopToast.show("A positive whole number", ToastType.WARNING); false }
+                    else { Settings.setSeed(context, v); true }
+                }, Modifier.weight(1f))
+            }
         }
 
         if (onExport != null && onImport != null) {
@@ -132,22 +178,68 @@ fun NetworkPage(
     }
 }
 
+/** What the scenario builder starts from: [original] is the saved name being edited ("" for a new one). */
+class Draft(val original: String, val name: String, val steps: List<Step>, val loops: Int)
+
+/** "4G 20s → Offline 15s → 4G 20s · ×3 · 2 min 45 s in all". */
+fun scenarioSummary(sc: Scenario): String =
+    sc.summary + (if (sc.loops > 1) " · ×${sc.loops}" else "") + " · " + durationText(sc.totalMs) + (if (sc.loops > 1) " in all" else "")
+
+/** Left of the current step: "12s left", "1:05 left", or frozen while paused. */
+@Composable
+fun scenarioLeft(s: ScenarioRunner.State): String = if (s.paused) "paused, ${clock(s.stepLeft())} left" else clockLeft(s, total = false) + " left"
+
+/** Left of the step or of the whole run, refreshed while shown. */
+@Composable
+fun clockLeft(s: ScenarioRunner.State, total: Boolean): String {
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(s) { while (true) { now = System.currentTimeMillis(); kotlinx.coroutines.delay(250) } }
+    return clock(if (total) s.totalLeft(now) else s.stepLeft(now))
+}
+
+/** "12s", "1:05", "1:02:03". */
+fun clock(ms: Long): String {
+    val t = (ms + 999) / 1000
+    return when {
+        t >= 3600 -> "%d:%02d:%02d".format(java.util.Locale.ROOT, t / 3600, t % 3600 / 60, t % 60)
+        t >= 60 -> "%d:%02d".format(java.util.Locale.ROOT, t / 60, t % 60)
+        else -> "${t}s"
+    }
+}
+
 /**
- * Making a scenario without typing its syntax: a name, then steps added by tapping a network
- * (held for the chosen seconds) or "Cut connections". Collapsed to one "New scenario" row.
+ * Making or editing a scenario without typing its syntax: a name, steps added by tapping a network,
+ * custom values or "Cut connections", reordered or removed in the list, and how many times it
+ * repeats. Collapsed to one "New scenario" row; [draft] opens it on an existing one.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ScenarioBuilder(savedProfiles: List<String>) {
+private fun ScenarioBuilder(savedProfiles: List<String>, draft: Draft?, onDraft: (Draft?) -> Unit) {
     val context = LocalContext.current
     var open by remember { mutableStateOf(false) }
+    var original by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
     var secs by remember { mutableIntStateOf(10) }
-    val steps = remember { mutableStateListOf<String>() } // "4g:10", "cut", in the order added
+    var loops by remember { mutableIntStateOf(1) }
+    val steps = remember { mutableStateListOf<Step>() }
+    var custom by remember { mutableStateOf(false) }
+    var rtt by remember { mutableStateOf("200") }
+    var jitter by remember { mutableStateOf("40") }
+    var loss by remember { mutableStateOf("1") }
+    var down by remember { mutableStateOf("1000") }
+    var up by remember { mutableStateOf("500") }
+
+    LaunchedEffect(draft) {
+        val d = draft ?: return@LaunchedEffect
+        original = d.original; name = d.name; loops = d.loops
+        steps.clear(); steps.addAll(d.steps)
+        custom = false
+        open = true
+    }
 
     if (!open) {
         Row(
-            Modifier.fillMaxWidth().clickable { open = true }.padding(horizontal = 14.dp, vertical = 14.dp),
+            Modifier.fillMaxWidth().clickable { original = ""; open = true }.padding(horizontal = 14.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text("+  New scenario", color = Hw.Accent, fontSize = 13.sp, fontWeight = FontWeight.Bold)
@@ -155,14 +247,12 @@ private fun ScenarioBuilder(savedProfiles: List<String>) {
         return
     }
 
-    fun close() { open = false; name = ""; steps.clear(); secs = 10 }
-    val parsed = remember(steps.toList()) {
-        if (steps.isEmpty()) null else Scenarios.parseSteps(steps.joinToString(",")) {}
-    }
+    fun close() { open = false; original = ""; name = ""; steps.clear(); secs = 10; loops = 1; custom = false; onDraft(null) }
+    val ms = secs * 1000L
 
     Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("NEW SCENARIO", style = Hw.Label.copy(fontWeight = FontWeight.Bold))
+        Text(if (original.isEmpty()) "NEW SCENARIO" else "EDIT SCENARIO", style = Hw.Label.copy(fontWeight = FontWeight.Bold))
 
         // 1. Name
         StepLabel("1", "Name")
@@ -176,32 +266,74 @@ private fun ScenarioBuilder(savedProfiles: List<String>) {
                 textStyle = Hw.Value.copy(fontSize = 13.sp), cursorBrush = SolidColor(Hw.Accent),
                 modifier = Modifier.fillMaxWidth())
         }
-
-        // 2. Steps
-        StepLabel("2", "Hold each step for")
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            for (s in listOf(5, 10, 20, 30, 60)) Chip("${s}s", s == secs) { secs = s }
+        if (original.isNotEmpty() && !name.trim().equals(original, ignoreCase = true)) {
+            Text("Saving under another name keeps \"$original\" and makes a copy.", style = Hw.Label.copy(fontSize = 11.sp))
         }
+
+        // 2. Step length
+        StepLabel("2", "Each new step lasts")
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (v in listOf(5, 10, 20, 30, 60, 120)) Chip(if (v < 60) "${v}s" else "${v / 60} min", v == secs) { secs = v }
+        }
+
+        // 3. Add steps
         StepLabel("3", "Tap to add a step")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             for (p in NetProfiles.all.filter { it.key != "off" }) {
-                Chip("+ " + p.name.substringBefore(" (").substringBefore(" /"), false) { steps += "${p.key}:$secs" }
+                Chip("+ " + p.name.substringBefore(" (").substringBefore(" /"), false) { steps += Step.Network(p.key, ms) }
             }
-            for (n in savedProfiles) Chip("+ $n", false) { steps += "$n:$secs" }
-            Chip("+ Cut connections", false) { steps += "cut" }
+            for (n in savedProfiles) Chip("+ $n", false) { steps += Step.Network(n, ms) }
+            Chip("+ Custom values", custom) { custom = !custom }
+            Chip("+ Cut connections", false) { steps += Step.Cut }
+        }
+        if (custom) {
+            Column(Modifier.fillMaxWidth().background(Hw.Field, RoundedCornerShape(8.dp)).padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Round trip and jitter split over both directions, like the presets.", style = Hw.Label.copy(fontSize = 11.sp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ValueField("RTT", rtt, "ms", { rtt = it.trim(); true }, Modifier.weight(1f))
+                    ValueField("Jitter", jitter, "ms", { jitter = it.trim(); true }, Modifier.weight(1f))
+                    ValueField("Loss", loss, "%", { loss = it.trim(); true }, Modifier.weight(1f), decimal = true)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    ValueField("Down", down, "kbps", { down = it.trim(); true }, Modifier.weight(1f))
+                    ValueField("Up", up, "kbps", { up = it.trim(); true }, Modifier.weight(1f))
+                    HwKey("ADD", false, {
+                        var err: String? = null
+                        val v = Scenarios.parseValues("rtt=${rtt.ifEmpty { "0" }}/jitter=${jitter.ifEmpty { "0" }}/" +
+                            "loss=${loss.ifEmpty { "0" }}/down=${down.ifEmpty { "0" }}/up=${up.ifEmpty { "0" }}") { err = it }
+                        if (v == null) TopToast.show(err!!.replaceFirstChar { it.uppercase() }, ToastType.WARNING)
+                        else steps += Step.Values(v, ms)
+                    }, led = false, fontSize = 10.sp, hPad = 12.dp)
+                }
+            }
         }
 
-        // What it will do
-        Row(
-            Modifier.fillMaxWidth().background(Hw.Field, RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(parsed?.joinToString(" → ") { it.label() } ?: "No steps yet",
-                style = if (parsed == null) Hw.Label.copy(fontSize = 12.sp) else Hw.Value,
-                modifier = Modifier.weight(1f))
-            if (steps.isNotEmpty()) HwKey("UNDO", false, { steps.removeAt(steps.lastIndex) },
-                led = false, fontSize = 9.sp, hPad = 8.dp, height = 26.dp)
+        // 4. The steps, in order
+        StepLabel("4", "Steps")
+        Column(Modifier.fillMaxWidth().background(Hw.Field, RoundedCornerShape(8.dp)).padding(vertical = 4.dp)) {
+            if (steps.isEmpty()) Text("No steps yet", style = Hw.Label.copy(fontSize = 12.sp),
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp))
+            steps.forEachIndexed { i, st ->
+                Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("${i + 1}. ${st.label()}", style = Hw.Value.copy(fontSize = 12.sp), modifier = Modifier.weight(1f))
+                    if (i > 0) HwKey("▲", false, { steps.add(i - 1, steps.removeAt(i)) }, led = false, fontSize = 9.sp, hPad = 7.dp, height = 26.dp)
+                    if (i < steps.lastIndex) HwKey("▼", false, { steps.add(i + 1, steps.removeAt(i)) }, led = false, fontSize = 9.sp, hPad = 7.dp, height = 26.dp)
+                    HwKey("✕", false, { steps.removeAt(i) }, led = false, fontSize = 9.sp, hPad = 7.dp, height = 26.dp)
+                }
+            }
+        }
+
+        // 5. Repeat
+        StepLabel("5", "Repeat")
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            HwKey("−", false, { if (loops > 1) loops-- }, led = false, fontSize = 12.sp, hPad = 12.dp, height = 28.dp)
+            Text("×$loops", style = Hw.Value.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold))
+            HwKey("+", false, { if (loops < Scenario.MAX_LOOPS) loops++ }, led = false, fontSize = 12.sp, hPad = 12.dp, height = 28.dp)
+            val loopMs = steps.sumOf { it.ms }
+            Text(if (steps.isEmpty()) "" else durationText(loopMs * loops) + (if (loops > 1) " in all" else ""),
+                style = Hw.Label.copy(fontSize = 12.sp), modifier = Modifier.weight(1f))
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -209,10 +341,10 @@ private fun ScenarioBuilder(savedProfiles: List<String>) {
                 val err = when {
                     name.isBlank() -> "Give it a name first"
                     steps.isEmpty() -> "Add at least one step"
-                    else -> Settings.saveScenario(context, "${name.trim()} = ${steps.joinToString(", ")}")
+                    else -> Settings.saveScenario(context, name.trim(), steps.toList(), loops)
                 }
                 if (err == null) {
-                    TopToast.show("Scenario \"$name\" saved", ToastType.SUCCESS)
+                    TopToast.show("Scenario \"${name.trim()}\" saved", ToastType.SUCCESS)
                     close()
                 } else TopToast.show(err.replaceFirstChar { it.uppercase() }, ToastType.WARNING)
             }, led = false, fontSize = 10.sp, hPad = 16.dp)

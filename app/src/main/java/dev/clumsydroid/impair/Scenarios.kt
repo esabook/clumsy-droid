@@ -26,14 +26,27 @@ sealed interface Step {
     /** A built-in preset key (NetProfiles) or the name of a saved profile, for [ms]. */
     data class Network(val profile: String, override val ms: Long) : Step
 
+    /** Values of its own (RTT, jitter, loss, speeds, as a preset has), for [ms]. */
+    data class Values(val values: NetProfiles.Profile, override val ms: Long) : Step {
+        override fun equals(other: Any?) = other is Values && other.ms == ms && other.values.text() == values.text()
+        override fun hashCode() = values.text().hashCode() * 31 + ms.hashCode()
+    }
+
     /** Reset every open connection at once, as when the device changes network. */
     data object Cut : Step {
         override val ms = 0L
     }
 }
 
-class Scenario(val key: String, val name: String, val steps: List<Step>, val event: Boolean = false) {
+/** [steps] run [loops] times over (1 to [MAX_LOOPS]). */
+class Scenario(val key: String, val name: String, val steps: List<Step>, val event: Boolean = false, val loops: Int = 1) {
     val summary: String get() = steps.joinToString(" → ") { it.label() }
+    /** Planned running time, every loop included. */
+    val totalMs: Long get() = steps.sumOf { it.ms } * loops
+
+    companion object {
+        const val MAX_LOOPS = 99
+    }
 }
 
 fun Step.label(): String = when (this) {
@@ -41,6 +54,26 @@ fun Step.label(): String = when (this) {
     is Step.Network -> {
         val name = NetProfiles.byKey(profile)?.name?.substringBefore(" (")?.substringBefore(" /") ?: profile
         "$name ${secs(ms)}"
+    }
+    is Step.Values -> "${values.summary} ${secs(ms)}"
+}
+
+/** The key=value form of custom step values, e.g. `rtt=200/jitter=40/loss=1/down=750/up=250`. */
+fun NetProfiles.Profile.text(): String = buildList {
+    if (rttMs > 0) add("rtt=$rttMs")
+    if (jitterMs > 0) add("jitter=$jitterMs")
+    if (lossPct > 0) add("loss=" + (if (lossPct % 1.0 == 0.0) lossPct.toInt().toString() else lossPct.toString()))
+    if (downKbps > 0) add("down=$downKbps")
+    if (upKbps > 0) add("up=$upKbps")
+}.joinToString("/").ifEmpty { "rtt=0" }
+
+/** "1 min 50 s", "45 s", "1 h 05 min" for a planned duration. */
+fun durationText(ms: Long): String {
+    val s = (ms + 999) / 1000
+    return when {
+        s >= 3600 -> "%d h %02d min".format(java.util.Locale.ROOT, s / 3600, s % 3600 / 60)
+        s >= 60 -> if (s % 60 == 0L) "${s / 60} min" else "%d min %02d s".format(java.util.Locale.ROOT, s / 60, s % 60)
+        else -> "$s s"
     }
 }
 
@@ -64,7 +97,29 @@ object Scenarios {
 
     /** A built-in scenario by key, else one the user saved, by name (any case). */
     fun find(name: String): Scenario? = byKey(name) ?: SavedScenarios.byName(name)?.let { sv ->
-        parseSteps(sv.steps) { }?.let { Scenario(sv.name, sv.name, it) }
+        parseSteps(sv.steps) { }?.let { Scenario(sv.name, sv.name, it, loops = sv.loops) }
+    }
+
+    /**
+     * Custom step values: `rtt=<ms>/jitter=<ms>/loss=<pct>/down=<kbps>/up=<kbps>`, any of them,
+     * with a preset's meaning (round trip, split over both directions). Null with [error] set.
+     */
+    fun parseValues(text: String, error: (String) -> Unit): NetProfiles.Profile? {
+        var rtt = 0; var jitter = 0; var loss = 0.0; var down = 0; var up = 0
+        for (part in text.split('/').map { it.trim() }.filter { it.isNotEmpty() }) {
+            val k = part.substringBefore('=').trim().lowercase()
+            val v = part.substringAfter('=', "").trim()
+            fun int(max: Int): Int? = v.toIntOrNull()?.takeIf { it in 0..max }
+            when (k) {
+                "rtt" -> rtt = int(30_000) ?: run { error("rtt: 0 to 30000 ms"); return null }
+                "jitter" -> jitter = int(30_000) ?: run { error("jitter: 0 to 30000 ms"); return null }
+                "loss" -> loss = v.toDoubleOrNull()?.takeIf { it in 0.0..100.0 } ?: run { error("loss: 0 to 100 %"); return null }
+                "down" -> down = int(10_000_000) ?: run { error("down: 0 to 10000000 kbps"); return null }
+                "up" -> up = int(10_000_000) ?: run { error("up: 0 to 10000000 kbps"); return null }
+                else -> { error("unknown value '$k': use rtt, jitter, loss, down, up"); return null }
+            }
+        }
+        return NetProfiles.Profile("custom", "Custom", downKbps = down, upKbps = up, rttMs = rtt, jitterMs = jitter, lossPct = loss)
     }
 
     /**
@@ -78,7 +133,13 @@ object Scenarios {
             val name = raw.substringBeforeLast(':', "").trim()
             val s = raw.substringAfterLast(':').trim().toDoubleOrNull()
             if (name.isEmpty() || s == null || s <= 0 || s > 86400) {
-                error("step '$raw': use <profile>:<seconds> or cut"); return null
+                error("step '$raw': use <profile>:<seconds>, rtt=<ms>/loss=<pct>/...:<seconds> or cut"); return null
+            }
+            if ('=' in name) {
+                var e: String? = null
+                val v = parseValues(name) { e = it } ?: run { error("step '$raw': $e"); return null }
+                out += Step.Values(v, (s * 1000).toLong())
+                continue
             }
             if (NetProfiles.byKey(name) == null && SavedProfiles.byName(name) == null) {
                 error("step '$raw': unknown profile '$name'"); return null
@@ -90,10 +151,13 @@ object Scenarios {
     }
 
     /** The functions for one step, on top of [base] (its filter is kept). */
-    fun configFor(step: Step.Network, base: ClumsyConfig): ClumsyConfig =
-        NetProfiles.byKey(step.profile)?.apply(base)
+    fun configFor(step: Step, base: ClumsyConfig): ClumsyConfig = when (step) {
+        is Step.Network -> NetProfiles.byKey(step.profile)?.apply(base)
             ?: SavedProfiles.byName(step.profile)?.applyTo(base)
             ?: base
+        is Step.Values -> step.values.apply(base)
+        Step.Cut -> base
+    }
 }
 
 /**
@@ -101,7 +165,7 @@ object Scenarios {
  * text so a step naming a saved profile follows that profile. Persisted by Settings.
  */
 object SavedScenarios {
-    class Saved(val name: String, val steps: String)
+    class Saved(val name: String, val steps: String, val loops: Int = 1)
 
     private val _list = MutableStateFlow<List<Saved>>(emptyList())
     val list: StateFlow<List<Saved>> = _list
@@ -131,9 +195,18 @@ object SavedScenarios {
         return null
     }
 
-    fun put(name: String, steps: String): List<Saved> {
+    /** Saves [steps] (adb's text form) run [loops] times; returns an error message, or null. */
+    fun putSteps(name: String, steps: List<Step>, loops: Int): String? {
+        badName(name)?.let { return it }
+        if (steps.isEmpty()) return "add at least one step"
+        if (loops !in 1..Scenario.MAX_LOOPS) return "loops: 1 to ${Scenario.MAX_LOOPS}"
+        put(name, steps.joinToString(",") { it.text() }, loops)
+        return null
+    }
+
+    fun put(name: String, steps: String, loops: Int = 1): List<Saved> {
         val n = name.trim()
-        _list.value = _list.value.filterNot { it.name.equals(n, ignoreCase = true) } + Saved(n, steps)
+        _list.value = _list.value.filterNot { it.name.equals(n, ignoreCase = true) } + Saved(n, steps, loops)
         return _list.value
     }
 
@@ -153,7 +226,7 @@ object SavedScenarios {
     }
 
     fun toJson(list: List<Saved> = _list.value): JSONArray = JSONArray().apply {
-        list.forEach { put(JSONObject().put("name", it.name).put("steps", it.steps)) }
+        list.forEach { put(JSONObject().put("name", it.name).put("steps", it.steps).put("loops", it.loops)) }
     }
 
     fun fromJson(a: JSONArray?): List<Saved> = buildList {
@@ -163,33 +236,64 @@ object SavedScenarios {
             val name = o.optString("name").trim()
             val steps = o.optString("steps").trim()
             if (badName(name) != null || steps.isEmpty()) continue
-            add(Saved(name, steps))
+            add(Saved(name, steps, o.optInt("loops", 1).coerceIn(1, Scenario.MAX_LOOPS)))
         }
     }.distinctBy { it.name.lowercase() }
 }
 
 /** A step in the text form [Scenarios.parseSteps] reads. */
-fun Step.text(): String = when (this) {
-    is Step.Network -> profile + ":" + if (ms % 1000 == 0L) "${ms / 1000}" else "%.1f".format(java.util.Locale.ROOT, ms / 1000.0)
-    Step.Cut -> "cut"
+fun Step.text(): String {
+    fun secs() = if (ms % 1000 == 0L) "${ms / 1000}" else "%.1f".format(java.util.Locale.ROOT, ms / 1000.0)
+    return when (this) {
+        is Step.Network -> profile + ":" + secs()
+        is Step.Values -> values.text() + ":" + secs()
+        Step.Cut -> "cut"
+    }
 }
 
-/** Runs one scenario at a time. */
+/**
+ * Runs one scenario at a time: every step, [Scenario.loops] times over. While Clumsy is paused the
+ * countdown stands still; [next] cuts the current step short. Each run seeds the random choices
+ * of the pipelines ([Impairer.reseed]), so the same seed repeats the same loss and jitter decisions
+ * for the same traffic; [again] repeats the last run with its seed.
+ */
 object ScenarioRunner {
     class State(
         val name: String,
         val index: Int,
         val total: Int,
         val step: String,
-        /** System.currentTimeMillis() when the current step ends. */
+        /** System.currentTimeMillis() when the current step ends; moves on while paused. */
         val stepEndsAt: Long,
-    )
+        val loop: Int = 0,
+        val loops: Int = 1,
+        /** The step after this one, null at the very end. */
+        val next: String? = null,
+        val paused: Boolean = false,
+        /** Left of the current step when this state was made (the countdown while paused). */
+        val stepLeftMs: Long = 0,
+        /** Left of the steps after this one, every loop included. */
+        val afterMs: Long = 0,
+        val seed: Long = 0,
+    ) {
+        fun stepLeft(now: Long = System.currentTimeMillis()) = if (paused) stepLeftMs else (stepEndsAt - now).coerceAtLeast(0)
+        fun totalLeft(now: Long = System.currentTimeMillis()) = stepLeft(now) + afterMs
+    }
+
+    /** What [again] repeats. */
+    class Run(val name: String, val steps: List<Step>, val loops: Int, val seed: Long)
+
+    private const val TICK_MS = 100L
 
     private val _state = MutableStateFlow<State?>(null)
     val state: StateFlow<State?> = _state
 
+    private val _last = MutableStateFlow<Run?>(null)
+    val last: StateFlow<Run?> = _last
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var job: Job? = null
+    private val skip = java.util.concurrent.atomic.AtomicBoolean(false)
 
     /** Called for a Cut step; the VPN service resets the connections. */
     @Volatile
@@ -199,41 +303,96 @@ object ScenarioRunner {
     private var generation = 0L
 
     /**
-     * Starts [steps], replacing any running scenario. The first step is applied before this
-     * returns, so a status read right after already shows it.
+     * Starts [steps] [loops] times, replacing any running scenario; [seed] null takes a new one
+     * (or the fixed seed, see [Impairer.newSeed]). The first step is applied before this returns,
+     * so a status read right after already shows it.
      */
     @Synchronized
-    fun start(name: String, steps: List<Step>) {
+    fun start(name: String, steps: List<Step>, loops: Int = 1, seed: Long? = null) {
         job?.cancel()
         val gen = ++generation
+        val runs = loops.coerceIn(1, Scenario.MAX_LOOPS)
+        val s = seed ?: Impairer.newSeed()
+        Impairer.reseed(s)
+        skip.set(false)
+        _last.value = Run(name, steps, runs, s)
+        Report.mark("▶ $name" + (if (runs > 1) " ×$runs" else "") + " · seed $s")
+        val loopMs = steps.sumOf { it.ms }
         job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            var finished = false
             try {
-                for ((i, step) in steps.withIndex()) {
+                for (loop in 0 until runs) for ((i, step) in steps.withIndex()) {
                     synchronized(this@ScenarioRunner) {
                         if (gen != generation) return@launch
-                        _state.value = State(name, i, steps.size, step.label(), System.currentTimeMillis() + step.ms)
-                        if (step is Step.Network) Impairer.override = Scenarios.configFor(step, Impairer.config)
+                        if (step !is Step.Cut) Impairer.override = Scenarios.configFor(step, Impairer.config)
                     }
                     if (step == Step.Cut) onCut()
-                    delay(step.ms)
+                    val next = steps.getOrNull(i + 1) ?: steps.first().takeIf { loop + 1 < runs }
+                    val afterMs = steps.drop(i + 1).sumOf { it.ms } + (runs - 1 - loop) * loopMs
+                    var left = step.ms
+                    var shown: Boolean? = null
+                    while (true) {
+                        val paused = Impairer.paused
+                        if (shown != paused) {
+                            // Republished on pause and resume only; while paused the countdown stands still.
+                            synchronized(this@ScenarioRunner) {
+                                if (gen != generation) return@launch
+                                _state.value = State(name, i, steps.size, step.label(), System.currentTimeMillis() + left,
+                                    loop, runs, next?.label(), paused, left, afterMs, s)
+                            }
+                            shown = paused
+                        }
+                        if (skip.getAndSet(false)) {
+                            Report.mark("⏭ skipped the rest of: ${step.label()}")
+                            break
+                        }
+                        if (left <= 0) break
+                        val t0 = System.nanoTime()
+                        delay(minOf(left, TICK_MS))
+                        if (!paused) left -= (System.nanoTime() - t0) / 1_000_000
+                    }
                 }
+                finished = true
             } finally {
                 synchronized(this@ScenarioRunner) {
                     if (gen == generation) {
                         Impairer.override = null
                         _state.value = null
+                        if (finished) Report.mark("■ $name completed")
                     }
                 }
             }
         }
     }
 
+    /** Waits (at most [ms]) until the published state meets [cond], so a reply can show it. */
+    fun awaitState(ms: Long = 500, cond: (State?) -> Boolean) {
+        val end = System.currentTimeMillis() + ms
+        while (!cond(_state.value) && System.currentTimeMillis() < end) Thread.sleep(10)
+    }
+
+    /** Ends the current step now and goes on with the next one; false when nothing runs. */
+    fun next(): Boolean {
+        if (_state.value == null) return false
+        skip.set(true)
+        return true
+    }
+
+    /** Runs the last scenario again, with the same steps, loops and seed; false if there is none. */
+    fun again(): Boolean {
+        val r = _last.value ?: return false
+        start(r.name, r.steps, r.loops, r.seed)
+        return true
+    }
+
     @Synchronized
     fun cancel() {
+        val was = _state.value
         generation++
         job?.cancel()
         job = null
         Impairer.override = null
         _state.value = null
+        if (was != null) Report.mark("■ ${was.name} cancelled")
     }
 }

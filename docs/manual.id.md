@@ -78,12 +78,26 @@ Tab **Profiles** (juga dibuka lewat tombol di ujung baris NETWORK) juga berisi:
   pindah jaringan).
 - **Scenarios** berganti preset seiring waktu: *Elevator ride* (4G 20s → Offline 15s → 4G 20s),
   *Train through a tunnel* (4G → 2G → Offline → 3G), *Flaky Wi-Fi*, *Wi-Fi to mobile handover*
-  (Wi-Fi lemah → putus semua koneksi → 4G). Baris NETWORK menampilkan langkah yang sedang berjalan
-  dan hitung mundurnya; CANCEL menghentikannya. Pengaturan Anda sendiri tidak diubah dan berlaku lagi
-  setelah selesai. Buat skenario sendiri lewat **+ New scenario** di bawah daftar: beri nama,
-  pilih lama tiap langkah, lalu ketuk jaringan (atau *Cut connections*) sesuai urutan; UNDO menghapus
-  langkah terakhir. Nama yang sama menggantikannya; tombol tempat sampah (ketuk dua kali)
-  menghapusnya. Lewat adb langkah yang sama ditulis `4g:10,offline:5,cut`.
+  (Wi-Fi lemah → putus semua koneksi → 4G). Tiap baris menampilkan langkah dan total waktunya.
+  Saat berjalan, baris NETWORK, panel melayang, dan notifikasi menampilkan loop, langkah, sisa waktu,
+  dan langkah berikutnya. **Pause** ikut membekukan hitung mundur, dan resume melanjutkan sisa
+  waktunya. NEXT mengakhiri langkah saat ini lebih awal. CANCEL menghentikan skenario. Pengaturan
+  Anda sendiri tidak diubah dan berlaku lagi setelah selesai.
+  Setelah selesai, **Last run** menyediakan RUN AGAIN: langkah, loop, dan seed yang sama.
+  Buat skenario sendiri lewat **+ New scenario** di bawah daftar:
+  - beri nama dan pilih lama tiap langkah baru;
+  - ketuk jaringan, profil tersimpan, *Custom values* (RTT, jitter, loss, kecepatan down dan up),
+    atau *Cut connections* sesuai urutan;
+  - ▲ ▼ mengubah urutan dan ✕ menghapus satu langkah;
+  - **Repeat** mengulang langkah 1 sampai 99 kali dan menampilkan total waktunya.
+
+  EDIT membuka lagi skenario tersimpan; COPY memulai skenario baru dari skenario bawaan. Nama yang
+  sama menggantikannya, dan tombol tempat sampah (ketuk dua kali) menghapusnya. Lewat adb langkah
+  yang sama ditulis `4g:10,rtt=600/loss=3:20,cut`.
+- **Random seed**: drop, jitter, dan pilihan acak lainnya mengikuti sebuah seed. Tiap run memakai
+  seed baru, yang tampil di run dan report-nya. Nyalakan **Fixed seed** untuk memakai seed yang sama,
+  sehingga trafik yang sama mendapat loss dan delay yang sama lagi. Trafik nyata tidak pernah
+  persis sama (timing, retransmit), jadi hasilnya sangat mirip, bukan identik.
 - **IP version**: *IPv4 only* meniru jaringan tanpa IPv6: IPv6 dibuang dan query DNS AAAA dijawab
   kosong, untuk menguji apakah aplikasi tetap jalan di jaringan IPv4 saja. Baris NETWORK
   menampilkan *IPv4 only* selama aktif.

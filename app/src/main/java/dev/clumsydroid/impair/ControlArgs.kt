@@ -21,7 +21,7 @@ object ControlArgs {
         "lag" to Fn.LAG, "drop" to Fn.DROP, "throttle" to Fn.THROTTLE, "duplicate" to Fn.DUPLICATE,
         "ood" to Fn.OOD, "tamper" to Fn.TAMPER, "reset" to Fn.RESET, "bandwidth" to Fn.BANDWIDTH,
     )
-    private val OTHER_KEYS = setOf("off", "clear", "target", "filter", "profile", "ipv6")
+    private val OTHER_KEYS = setOf("off", "clear", "target", "filter", "profile", "ipv6", "seed")
 
     class Result(val config: ClumsyConfig, val errors: List<String>)
 
@@ -140,11 +140,19 @@ object ControlArgs {
         o.put("profile", NetProfiles.match(cfg)?.key ?: SavedProfiles.match(cfg)?.name ?: "custom")
         o.put("scenario", ScenarioRunner.state.value?.let { s ->
             org.json.JSONObject().put("name", s.name).put("step", s.index + 1).put("of", s.total).put("now", s.step)
-                .put("remaining_s", ((s.stepEndsAt - System.currentTimeMillis()).coerceAtLeast(0) + 999) / 1000)
+                .put("remaining_s", (s.stepLeft() + 999) / 1000)
+                .put("loop", s.loop + 1).put("loops", s.loops)
+                .put("next", s.next ?: org.json.JSONObject.NULL)
+                .put("total_remaining_s", (s.totalLeft() + 999) / 1000)
+                .put("paused", s.paused).put("seed", s.seed)
         } ?: org.json.JSONObject.NULL)
-        // the file being recorded, readable with: adb exec-out run-as dev.clumsydroid cat files/captures/<name>
+        o.put("seed", Impairer.seed)
+        o.put("fixed_seed", Impairer.fixedSeed.value.takeIf { it > 0 } ?: org.json.JSONObject.NULL)
+        // the file being recorded; when done: adb exec-out content read --uri <uri> > app.pcap
         o.put("capture", Capture.state.value?.let { r ->
-            org.json.JSONObject().put("file", "files/captures/" + r.file.name).put("packets", r.packets).put("bytes", r.bytes)
+            org.json.JSONObject().put("file", "files/captures/" + r.file.name)
+                .put("uri", "content://dev.clumsydroid.shell/captures/" + r.file.name)
+                .put("packets", r.packets).put("bytes", r.bytes)
         } ?: org.json.JSONObject.NULL)
         o.put("config", org.json.JSONObject(cfg.toJson()))
         val hits = org.json.JSONObject()

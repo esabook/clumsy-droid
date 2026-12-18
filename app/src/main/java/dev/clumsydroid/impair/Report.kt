@@ -23,6 +23,8 @@ object Report {
         val device: String,
         val android: String,
         val appVersion: String,
+        /** Seed of the random choices at Start; each scenario run takes its own (see the events). */
+        val seed: Long = 0,
     )
 
     /** What was in force during a sample: [label] is short ("4G / LTE", "Paused"), [detail] the values. */
@@ -218,7 +220,8 @@ object Report {
         val run = ScenarioRunner.state.value
         return when {
             Impairer.paused -> Phase("Paused", "Traffic passed untouched")
-            run != null -> Phase("${run.name}: ${run.step}", (Impairer.override ?: cfg).describe() + filter)
+            run != null -> Phase(run.name + (if (run.loops > 1) " ${run.loop + 1}/${run.loops}" else "") + ": ${run.step}",
+                (Impairer.override ?: cfg).describe() + filter)
             !cfg.anyEnabled -> Phase("Off", "No function on$filter")
             else -> Phase(NetProfiles.match(cfg)?.name ?: SavedProfiles.match(cfg)?.name ?: "Custom", cfg.describe() + filter)
         }

@@ -176,6 +176,7 @@ class ClumsyVpnService : VpnService(), ProtectSocket {
         }
         tun = fd
         Impairer.resetCounters()
+        Impairer.reseed(Impairer.newSeed())
         Report.start(reportMeta(targets))
         dev.clumsydroid.impair.Hosts.clear()
         Log.i(TAG, "tunnel up, network IPv6: $ipv6")
@@ -258,12 +259,12 @@ class ClumsyVpnService : VpnService(), ProtectSocket {
             .setContentTitle((if (paused) "Paused · $target" else "Impairing · $target") + rec)
             .setContentText(when {
                 paused -> "Traffic passes untouched"
-                scenario != null -> "${scenario.name}: ${scenario.step} (${scenario.index + 1}/${scenario.total})"
+                scenario != null -> scenarioLine(scenario)
                 else -> active
             })
             .setStyle(Notification.BigTextStyle().bigText(when {
                 paused -> "Traffic passes untouched\n$active"
-                scenario != null -> "${scenario.name}: ${scenario.step} (${scenario.index + 1}/${scenario.total})\nAfterwards: $active"
+                scenario != null -> scenarioLine(scenario) + (scenario.next?.let { "\nNext: $it" } ?: "") + "\nAfterwards: $active"
                 else -> active
             } + scope))
             .setOngoing(true)
@@ -305,6 +306,7 @@ class ClumsyVpnService : VpnService(), ProtectSocket {
         device = listOf(Build.MANUFACTURER.replaceFirstChar { it.uppercase() }, Build.MODEL).distinct().joinToString(" "),
         android = Build.VERSION.RELEASE,
         appVersion = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "?" } catch (_: Exception) { "?" },
+        seed = Impairer.seed,
     )
 
     private fun underlyingDns(): List<java.net.InetAddress> {
@@ -393,4 +395,9 @@ class ClumsyVpnService : VpnService(), ProtectSocket {
         Impairer.paused = false
         super.onDestroy()
     }
+
+    /** "Commute 2/3: 4G 20s (1/4)" for the notification; refreshed on every step, pause and resume. */
+    private fun scenarioLine(s: ScenarioRunner.State): String =
+        "${s.name}" + (if (s.loops > 1) " ${s.loop + 1}/${s.loops}" else "") +
+            ": ${s.step} (${s.index + 1}/${s.total})" + (if (s.paused) " · paused" else "")
 }

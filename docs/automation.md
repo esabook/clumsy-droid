@@ -49,7 +49,11 @@ adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a pause    # or: res
 # Events and scenarios (VPN running); status shows the running one under "scenario"
 adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a scenario --es scenario elevator
 adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a scenario --es steps "4g:10,offline:5,cut,3g:20"
+adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a scenario --es scenario elevator --es loops 5 --es seed 1234
+adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a next     # end the current step early
+adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a again    # the last run: same steps, loops, seed
 adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a cancel
+adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a set --es seed 1234   # every run; seed=auto undoes it
 adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a cut      # reset every open connection now
 
 # Packet capture; status shows the file under "capture"
@@ -92,8 +96,9 @@ adb shell am broadcast -n dev.clumsydroid/.ControlReceiver -a set --es filter "'
 ```
 
 Scenario keys: `offline-10s`, `2g-60s`, `cut`, `elevator`, `tunnel`, `flaky-wifi`, `handover`, or the
-name of a scenario you saved. `steps` takes `<preset or saved profile>:<seconds>` and `cut`, separated
-by commas.
+name of a scenario you saved. `steps` takes `<preset or saved profile>:<seconds>`,
+`rtt=<ms>/jitter=<ms>/loss=<pct>/down=<kbps>/up=<kbps>:<seconds>` (any of those values) and `cut`,
+separated by commas. `loops` is 1 to 99. `pause` also freezes the scenario's countdown.
 
 **In parallel:** Android allows only one active VPN per device, so the config is global. For
 several agents at once, give each its own emulator or device (`adb -s <serial>`).

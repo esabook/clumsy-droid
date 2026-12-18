@@ -168,10 +168,12 @@ private fun NetworkRow(cfg: ClumsyConfig, onOpen: () -> Unit) {
         ) {
             val s = scenario
             if (s != null) {
-                Text("▶ ${s.name}", color = Hw.Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                Text((if (s.paused) "⏸ " else "▶ ") + s.name + (if (s.loops > 1) " · loop ${s.loop + 1}/${s.loops}" else ""),
+                    color = Hw.Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold,
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text("${s.index + 1}/${s.total} · ${s.step} · ${countdown(s.stepEndsAt)}",
+                Text("Step ${s.index + 1}/${s.total} · ${s.step} · ${scenarioLeft(s)}",
                     style = Hw.Counter, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                s.next?.let { Text("Next: $it", style = Hw.Label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
             } else {
                 val name = preset?.name ?: mine?.name ?: "Custom"
                 Text(name, color = if ((preset != null && preset.key != "off") || mine != null) Hw.Accent else Hw.Text,
@@ -191,19 +193,8 @@ private fun NetworkRow(cfg: ClumsyConfig, onOpen: () -> Unit) {
 /** Why [name] cannot name a saved profile, or null when it can (blank is not checked). */
 fun profileNameError(name: String): String? = when {
     name.length > 40 -> "40 characters at most"
-    NetProfiles.byKey(name) != null || name.contains(',') || name.contains(':') -> "Pick another name"
+    NetProfiles.byKey(name) != null || name.any { it in ",:=" } -> "Pick another name"
     else -> null
-}
-
-/** "12s left", refreshed while shown. */
-@Composable
-fun countdown(endsAt: Long): String {
-    var now by remember { mutableStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(endsAt) {
-        while (true) { now = System.currentTimeMillis(); delay(250) }
-    }
-    val s = ((endsAt - now).coerceAtLeast(0) + 999) / 1000
-    return "${s}s left"
 }
 
 /** Packet capture: a record key and the captures page (CapturesPage). */

@@ -39,6 +39,13 @@ object Control {
         val parsed = ControlArgs.apply(dev.clumsydroid.impair.Impairer.config,
             if (act == "scenario") emptyMap() else args - "target")
         if (parsed.errors.isNotEmpty()) return fail(parsed.errors.joinToString("; "))
+        // seed=<n> fixes the seed of every run, seed=auto takes a new one each time (set and start).
+        val seedArg = if (act == "set" || act == "start") args["seed"] else null
+        val fixedSeed = seedArg?.let { v ->
+            if (v.trim().lowercase() == "auto") 0L
+            else v.trim().toLongOrNull()?.takeIf { it > 0 } ?: return fail("seed: a positive whole number, or auto")
+        }
+        fixedSeed?.let { Settings.setSeed(context, it) }
 
         when (act) {
             "status" -> {}
@@ -46,6 +53,8 @@ object Control {
             "pause", "resume" -> {
                 Settings.setConfig(context, parsed.config)
                 ClumsyVpnService.setPaused(context, act == "pause")
+                // The reply's status shows the scenario already frozen (or running again).
+                dev.clumsydroid.impair.ScenarioRunner.awaitState { it == null || it.paused == (act == "pause") }
             }
             "start" -> {
                 if (!canStart) return fail("start needs: am start -n dev.clumsydroid/.ControlActivity -a start")
@@ -65,24 +74,41 @@ object Control {
                 if (!ClumsyVpnService.running.value) return fail("scenario needs the VPN running: start it first")
                 val key = args["scenario"]
                 val stepsText = args["steps"]
+                val max = dev.clumsydroid.impair.Scenario.MAX_LOOPS
+                val loops = args["loops"]?.let { v ->
+                    v.trim().toIntOrNull()?.takeIf { it in 1..max } ?: return fail("loops: 1 to $max")
+                }
+                val seed = args["seed"]?.let { v ->
+                    v.trim().toLongOrNull()?.takeIf { it > 0 } ?: return fail("seed: a positive whole number")
+                }
                 when {
                     key != null -> {
                         val sc = dev.clumsydroid.impair.Scenarios.find(key) ?: return fail("scenario: unknown '$key', use one of " +
                             (dev.clumsydroid.impair.Scenarios.all.map { it.key } +
                                 dev.clumsydroid.impair.SavedScenarios.list.value.map { it.name }).joinToString(", ") +
                             ", or steps=<profile>:<s>,...")
-                        dev.clumsydroid.impair.ScenarioRunner.start(sc.name, sc.steps)
+                        dev.clumsydroid.impair.ScenarioRunner.start(sc.name, sc.steps, loops ?: sc.loops, seed)
                     }
                     stepsText != null -> {
                         var err: String? = null
                         val steps = dev.clumsydroid.impair.Scenarios.parseSteps(stepsText) { err = it }
                             ?: return fail("steps: $err")
-                        dev.clumsydroid.impair.ScenarioRunner.start(args["name"] ?: "Steps", steps)
+                        dev.clumsydroid.impair.ScenarioRunner.start(args["name"] ?: "Steps", steps, loops ?: 1, seed)
                     }
                     else -> return fail("scenario needs scenario=<key> or steps=<profile>:<seconds>,...")
                 }
             }
             "cancel" -> dev.clumsydroid.impair.ScenarioRunner.cancel()
+            "next" -> {
+                val r = dev.clumsydroid.impair.ScenarioRunner
+                val before = r.state.value
+                if (!r.next()) return fail("next: no scenario is running")
+                r.awaitState { it !== before }
+            }
+            "again" -> {
+                if (!ClumsyVpnService.running.value) return fail("again needs the VPN running: start it first")
+                if (!dev.clumsydroid.impair.ScenarioRunner.again()) return fail("again: no scenario has run yet")
+            }
             "cut" -> if (!ClumsyVpnService.cutAll()) return fail("cut needs the VPN running")
             "capture" -> {
                 if (!ClumsyVpnService.running.value) return fail("capture needs the VPN running")
@@ -93,7 +119,7 @@ object Control {
                 if (!canStart) return fail("stop needs: am start -n dev.clumsydroid/.ControlActivity -a stop")
                 ClumsyVpnService.stop(context)
             }
-            else -> return fail("unknown action '$action': use set, status, pause, resume, scenario, cancel, cut, capture, capture-stop, start or stop")
+            else -> return fail("unknown action '$action': use set, status, pause, resume, scenario, next, cancel, again, cut, capture, capture-stop, start or stop")
         }
         // A start/stop takes effect asynchronously; "running" reports the state before it.
         val status = ControlArgs.status(ClumsyVpnService.running.value, Settings.targets.value,

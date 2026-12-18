@@ -102,6 +102,7 @@ object ReportHtml {
             meta("Target", targets)
             meta("Device", "${m.device} · Android ${m.android}")
             meta("Clumsy", m.appVersion)
+            if (m.seed > 0) meta("Seed", m.seed.toString())
             meta("Phases", runs.size.toString() + if (d.markers.isEmpty()) "" else " · ${d.markers.size} event" + (if (d.markers.size > 1) "s" else ""))
             append("</dl>")
 
