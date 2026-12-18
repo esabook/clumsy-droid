@@ -47,9 +47,7 @@ fun CapturesPage(onBack: (() -> Unit)?, embedded: Boolean = false) {
     val saveReports by Settings.saveReports.collectAsState()
 
     PageFrame(if (onBack == null) "Traffic" else "Captures", onBack, embedded, actions = {
-        val r = rec
-        if (r != null) HwKey("STOP", true, { Capture.stop() }, fontSize = 10.sp, hPad = 10.dp)
-        else HwKey("REC", false, { Capture.start(context.filesDir) }, led = false, fontSize = 10.sp, hPad = 10.dp)
+        RecKey()
     }) {
         PageGroup("Recordings", when {
             rec != null && !running -> "Armed: recording starts with the VPN."

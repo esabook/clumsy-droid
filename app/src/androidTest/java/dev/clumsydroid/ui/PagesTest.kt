@@ -198,7 +198,7 @@ class PagesTest {
     @Test
     fun navBarSwitchesTabs() {
         var tab by mutableStateOf(Tab.HOME)
-        show { NavBar(tab, { tab = it }, running = false, recording = false) }
+        show { NavBar(tab, { tab = it }, running = false, recording = false, floating = false) }
         rule.onNodeWithContentDescription(Tab.PROFILES.label).performClick()
         assertEquals(Tab.PROFILES, tab)
         rule.onNodeWithContentDescription(Tab.TRAFFIC.label).assertIsNotSelected().performClick()

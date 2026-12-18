@@ -206,14 +206,14 @@ private fun NetworkRow(cfg: ClumsyConfig, onOpen: () -> Unit) {
             if (s != null) {
                 Text((if (s.paused) "⏸ " else "▶ ") + s.name + (if (s.loops > 1) " · loop ${s.loop + 1}/${s.loops}" else ""),
                     color = Hw.Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text("Step ${s.index + 1}/${s.total} · ${s.step} · ${scenarioLeft(s)}",
                     style = Hw.Counter, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 s.next?.let { Text("Next: $it", style = Hw.Label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
             } else {
                 val name = preset?.name ?: mine?.name ?: "Custom"
                 Text(name, color = if ((preset != null && preset.key != "off") || mine != null) Hw.Accent else Hw.Text,
-                    fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (cfg.ipv4Only) Text("IPv4 only", style = Hw.Label, maxLines = 1)
             }
         }
@@ -245,21 +245,34 @@ fun CaptureRow(running: Boolean, onOpen: () -> Unit) {
     val labelW = rackLabelWidth(maxWidth)
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Text("CAPTURE", style = Hw.Label, modifier = Modifier.width(labelW), maxLines = 1)
-        Text(
-            when {
-                r != null && !running -> "● REC · starts with the VPN"
-                r != null -> "● REC ${formatSize(r.bytes)} · ${r.packets} pkts"
-                auto && !running -> "records every session"
-                else -> "not recording"
-            },
-            color = if (r != null) Hw.Danger else if (auto && !running) Hw.Accent else Hw.TextDim, style = Hw.Counter.copy(fontSize = 11.sp),
-            maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
-        )
-        IconKey(if (r != null) HwIcon.STOP else HwIcon.REC, if (r != null) "Stop recording" else "Record a pcap",
-            r != null, { if (r != null) Capture.stop() else Capture.start(context.filesDir) })
-        IconKey(HwIcon.LIST, "Saved captures", false, onOpen)
+        // Nothing to say while idle: the REC key says it.
+        val status = when {
+            // Short enough for one line beside the keys; the STOP key already says it records.
+            r != null && !running -> "● waits for the VPN"
+            r != null -> "● ${formatSize(r.bytes)} · ${r.packets} pkt"
+            auto && !running -> "records every session"
+            else -> null
+        }
+        if (status != null) Text(
+            status,
+            color = if (r != null) Hw.Danger else Hw.Accent, style = Hw.Counter.copy(fontSize = 11.sp),
+            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+        ) else Spacer(Modifier.weight(1f))
+        RecKey()
+        IconKey(HwIcon.LIST, "Saved captures", false, onOpen, size = 30.dp)
     }
     }
+}
+
+/** Record / stop a packet capture: the same key on Home and on Traffic. */
+@Composable
+fun RecKey() {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val rec by Capture.state.collectAsState()
+    // Styled like the VPN's START / STOP key: bold label, a lit face with its LED while on.
+    if (rec != null) HwKey("STOP", true, { Capture.stop() }, bold = true)
+    else HwKey("REC", false, { Capture.start(context.filesDir) }, bold = true, icon = HwIcon.REC,
+        iconColor = Hw.Danger, iconSize = 10.dp)
 }
 
 fun formatSize(b: Long): String = when {

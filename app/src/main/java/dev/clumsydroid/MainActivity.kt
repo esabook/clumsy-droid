@@ -13,6 +13,22 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.runtime.saveable.rememberSaveable
 import dev.clumsydroid.impair.Capture
 import dev.clumsydroid.ui.NavBar
+import dev.clumsydroid.ui.NavBarHeight
+import dev.clumsydroid.ui.NavBarScroll
+import dev.clumsydroid.ui.LocalNavBarInset
+import dev.clumsydroid.ui.LocalNavBarScroll
+import dev.clumsydroid.ui.ReportToNavBar
+import dev.clumsydroid.ui.LocalTabActive
+import dev.clumsydroid.ui.keptTab
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateListOf
+import kotlinx.coroutines.delay
+import dev.clumsydroid.ui.glassSource
+import dev.clumsydroid.ui.rememberGlassBackdrop
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.asPaddingValues
 import dev.clumsydroid.ui.Tab
 import dev.clumsydroid.ui.ToastType
 import dev.clumsydroid.ui.TopToast
@@ -236,29 +252,59 @@ private fun ClumsyScreen() {
             })
             Page.FILTER -> FilterPage(cfg.filter, { update(cfg.copy(filter = it)); page = Page.MAIN }, back)
             // Older routes, now tabs.
-            Page.NETWORK, Page.CAPTURES, Page.MAIN -> Column(Modifier.fillMaxSize()) {
+            Page.NETWORK, Page.CAPTURES, Page.MAIN -> Box(Modifier.fillMaxSize()) {
                 // The system back from another tab goes home first.
                 BackHandler(enabled = tab != Tab.HOME) { tab = Tab.HOME }
-                Box(Modifier.weight(1f)) {
-                    when (tab) {
-                        Tab.HOME -> HomeTab(
-                            running, paused, packets, apps, targets, cfg, hits, ::update,
-                            onStartStop = { if (running) ClumsyVpnService.stop(context) else startVpn() },
-                            onTargets = { page = Page.TARGET },
-                            onFilterPresets = { page = Page.FILTER },
-                            onCaptures = { tab = Tab.TRAFFIC },
-                            onNetwork = { tab = Tab.PROFILES },
-                        )
-                        Tab.TRAFFIC -> CapturesPage(onBack = null)
-                        Tab.PROFILES -> NetworkPage(cfg, ::update, onBack = null,
-                            onExport = { exporter.launch("clumsy-setup.json") },
-                            onImport = { importer.launch(arrayOf("*/*")) })
-                    }
-                }
                 // The keyboard takes the bottom; the tabs would only squeeze the page in between.
                 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
                 val ime = WindowInsets.isImeVisible
-                if (!ime) NavBar(tab, { tab = it }, running = running, recording = recording)
+                // The bar floats over a tab that scrolls, so the tab runs under it and ends above it.
+                val navScroll = remember { NavBarScroll() }
+                val floating by remember { derivedStateOf { navScroll.floating } }
+                val backdrop = rememberGlassBackdrop()
+                val inset = if (ime) 0.dp
+                else NavBarHeight + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+                CompositionLocalProvider(LocalNavBarInset provides inset, LocalNavBarScroll provides navScroll) {
+                    Box(Modifier.fillMaxSize().background(Hw.Background).glassSource(backdrop)) {
+                        // Each tab is built once and kept: switching then rebuilds nothing, so the
+                        // bar's animation never waits on a page, and each tab keeps its scroll.
+                        // The others are built one by one once the app has settled.
+                        val built = remember { mutableStateListOf(tab) }
+                        LaunchedEffect(tab) { if (tab !in built) built += tab }
+                        LaunchedEffect(Unit) {
+                            for (t in Tab.entries) {
+                                delay(700)
+                                if (t !in built) built += t
+                            }
+                        }
+                        for (t in Tab.entries) {
+                            val active = t == tab
+                            if (t !in built && !active) continue
+                            key(t) {
+                                Box(Modifier.fillMaxSize().keptTab(active)) {
+                                    CompositionLocalProvider(LocalTabActive provides active) {
+                                        when (t) {
+                                            Tab.HOME -> HomeTab(
+                                                running, paused, packets, apps, targets, cfg, hits, ::update,
+                                                onStartStop = { if (running) ClumsyVpnService.stop(context) else startVpn() },
+                                                onTargets = { page = Page.TARGET },
+                                                onFilterPresets = { page = Page.FILTER },
+                                                onCaptures = { tab = Tab.TRAFFIC },
+                                                onNetwork = { tab = Tab.PROFILES },
+                                            )
+                                            Tab.TRAFFIC -> CapturesPage(onBack = null)
+                                            Tab.PROFILES -> NetworkPage(cfg, ::update, onBack = null,
+                                                onExport = { exporter.launch("clumsy-setup.json") },
+                                                onImport = { importer.launch(arrayOf("*/*")) })
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if (!ime) NavBar(tab, { tab = it }, running = running, recording = recording, floating = floating,
+                    modifier = Modifier.align(Alignment.BottomCenter), backdrop = backdrop)
             }
         }
         TopToastHost()
@@ -282,13 +328,16 @@ private fun HomeTab(
     onCaptures: () -> Unit,
     onNetwork: () -> Unit,
 ) {
+    val scroll = rememberScrollState()
+    ReportToNavBar(scroll)
     Column(
         Modifier
             .fillMaxSize()
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
             .imePadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .verticalScroll(scroll)
+            .padding(horizontal = 10.dp, vertical = 8.dp)
+            .padding(bottom = LocalNavBarInset.current),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         // Header: title, status, power key.

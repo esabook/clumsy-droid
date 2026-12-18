@@ -66,6 +66,8 @@ fun PageFrame(
     else WindowInsets.safeDrawing
     val outer = if (embedded) Modifier.fillMaxWidth()
     else Modifier.fillMaxSize().background(Hw.Background).windowInsetsPadding(insets).imePadding()
+    val scrollState = rememberScrollState()
+    if (onBack == null && !embedded && scroll) ReportToNavBar(scrollState)
     Column(outer) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = if (embedded) 0.dp else 10.dp, vertical = 8.dp)
@@ -83,8 +85,10 @@ fun PageFrame(
         }
         Column(
             (if (embedded) Modifier.fillMaxWidth().heightIn(max = 470.dp) else Modifier.fillMaxSize())
-                .then(if (scroll) Modifier.verticalScroll(rememberScrollState()) else Modifier)
-                .padding(bottom = if (scroll) 12.dp else 0.dp),
+                .then(if (scroll) Modifier.verticalScroll(scrollState) else Modifier)
+                .padding(bottom = if (scroll) 12.dp else 0.dp)
+                // a tab ends above the floating bar
+                .padding(bottom = if (onBack == null && !embedded) LocalNavBarInset.current else 0.dp),
             content = content,
         )
     }

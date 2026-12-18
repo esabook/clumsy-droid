@@ -172,8 +172,10 @@ fun HwKey(
     fontSize: androidx.compose.ui.unit.TextUnit = 11.sp,
     hPad: Dp = 10.dp,
     alignStart: Boolean = false,
-    /** Drawn before the label, in the label's colour. */
+    /** Drawn before the label, in the label's colour unless [iconColor] is given. */
     icon: HwIcon? = null,
+    iconColor: Color? = null,
+    iconSize: Dp = 16.dp,
 ) {
     val p = LocalHw.current
     val interaction = remember { MutableInteractionSource() }
@@ -210,7 +212,7 @@ fun HwKey(
         }
         val ink = if (on) p.keyOnText else if (armed) p.accent else p.textDim
         if (icon != null) {
-            HwGlyph(icon, ink, 16.dp)
+            HwGlyph(icon, iconColor ?: ink, iconSize)
             Spacer(Modifier.width(5.dp))
         }
         // Shrinks rather than cuts the label when the key is narrow (small screen, large font).
