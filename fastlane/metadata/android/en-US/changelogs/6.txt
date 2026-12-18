@@ -1,0 +1,5 @@
+• Glass tab bar: floats over long pages, slides and pulses between tabs; tabs switch instantly and keep their scroll
+• Floating pill over other apps while the VPN runs: pause, resume, open the panel
+• Reworked Home: one line per function with switch, values and info; PRESET dropdown
+• One REC key on Home and Traffic; record every session, save reports, DELETE ALL
+• Opt-in usage data and crash reports, off until you agree

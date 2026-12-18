@@ -1,0 +1,5 @@
+• Tab bar kaca: melayang di atas halaman panjang, meluncur dan berdenyut saat pindah tab; tab langsung tampil dan menyimpan posisi scroll
+• Pill melayang di atas aplikasi lain selama VPN jalan: pause, resume, buka panel
+• Home baru: satu baris per fungsi dengan sakelar, nilai, dan info; dropdown PRESET
+• Satu tombol REC di Home dan Traffic; rekam tiap sesi, simpan report, DELETE ALL
+• Data pemakaian dan laporan crash opsional, mati sampai kamu setuju
