@@ -90,10 +90,13 @@ class PipelineTest(private val driven: Boolean) {
     @Test
     fun lagDelaysAndKeepsOrder() {
         val p = pipeline(Direction.OUTBOUND, only(Fn.LAG).copy(lagMs = 150))
+        val sentAt = elapsed()
         (1..10).forEach { p.submit(tcp(it)) }
         waitFor(10)
         assertEquals((1..10).toList(), ids())
-        assertTrue("released at ${delivered.first().atMs}", delivered.first().atMs >= 150)
+        // Both clocks are whole milliseconds truncated from nanoTime: allow 1 ms of rounding.
+        val held = delivered.first().atMs - sentAt
+        assertTrue("held $held ms", held >= 149)
     }
 
     @Test
@@ -206,7 +209,9 @@ class PipelineTest(private val driven: Boolean) {
         waitFor(10)
         // Counted locally, handed over within FLUSH_MS even though nothing else arrives.
         val end = System.currentTimeMillis() + 1000
-        while (Impairer.packets.get(Direction.INBOUND.ordinal) < 5 && System.currentTimeMillis() < end) Thread.sleep(10)
+        // Packets and hits are added one after the other, so wait for both.
+        while ((Impairer.packets.get(Direction.INBOUND.ordinal) < 5 || Impairer.hits.get(Fn.DUPLICATE.ordinal) < 5) &&
+            System.currentTimeMillis() < end) Thread.sleep(10)
         assertEquals(5, Impairer.packets.get(Direction.INBOUND.ordinal))
         assertEquals(5, Impairer.hits.get(Fn.DUPLICATE.ordinal))
     }
@@ -245,11 +250,12 @@ class PipelineTest(private val driven: Boolean) {
     @Test
     fun jitterVariesDelayButKeepsOrder() {
         val p = pipeline(Direction.INBOUND, only(Fn.LAG).copy(lagMs = 200, lagJitterMs = 150))
+        val sentAt = elapsed()
         (1..40).forEach { p.submit(tcp(it)); Thread.sleep(3) }
         waitFor(40, timeoutMs = 3000)
         assertEquals((1..40).toList(), ids())
-        val first = delivered.first().atMs
-        assertTrue("first at $first", first >= 50)
+        val first = delivered.first().atMs - sentAt
+        assertTrue("first after $first ms", first >= 49) // 1 ms of clock rounding
         assertTrue("last at ${delivered.last().atMs}", delivered.last().atMs < 1000)
         // Gaps vary: with ±150 ms jitter, packets 3 ms apart do not all leave 3 ms apart.
         val gaps = delivered.zipWithNext { a, b -> b.atMs - a.atMs }
