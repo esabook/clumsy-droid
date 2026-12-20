@@ -79,6 +79,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import dev.clumsydroid.ui.CaptureRow
 import dev.clumsydroid.ui.CapturesPage
+import dev.clumsydroid.ui.AboutPage
 import dev.clumsydroid.ui.DarkHw
 import dev.clumsydroid.ui.FilterPage
 import dev.clumsydroid.ui.NetworkPage
@@ -124,8 +125,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
-/** The manual on GitHub: the in-app help. */
-const val HELP_URL = "https://github.com/esabook/clumsy-droid/blob/main/docs/manual.md"
 
 class MainActivity : ComponentActivity() {
     companion object {
@@ -251,6 +250,7 @@ private fun ClumsyScreen() {
                 }
             })
             Page.FILTER -> FilterPage(cfg.filter, { update(cfg.copy(filter = it)); page = Page.MAIN }, back)
+            Page.ABOUT -> AboutPage(back)
             // Older routes, now tabs.
             Page.NETWORK, Page.CAPTURES, Page.MAIN -> Box(Modifier.fillMaxSize()) {
                 // The system back from another tab goes home first.
@@ -291,6 +291,7 @@ private fun ClumsyScreen() {
                                                 onFilterPresets = { page = Page.FILTER },
                                                 onCaptures = { tab = Tab.TRAFFIC },
                                                 onNetwork = { tab = Tab.PROFILES },
+                                                onHelp = { page = Page.ABOUT },
                                             )
                                             Tab.TRAFFIC -> CapturesPage(onBack = null)
                                             Tab.PROFILES -> NetworkPage(cfg, ::update, onBack = null,
@@ -327,6 +328,7 @@ private fun HomeTab(
     onFilterPresets: () -> Unit,
     onCaptures: () -> Unit,
     onNetwork: () -> Unit,
+    onHelp: () -> Unit,
 ) {
     val scroll = rememberScrollState()
     ReportToNavBar(scroll)
@@ -361,14 +363,7 @@ private fun HomeTab(
                             )
                         }
                     }
-                    val context = LocalContext.current
-                    IconKey(HwIcon.HELP, "Help: open the manual on GitHub", false, {
-                        try {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(HELP_URL)))
-                        } catch (_: android.content.ActivityNotFoundException) {
-                            TopToast.show(HELP_URL, ToastType.INFO)
-                        }
-                    }, size = 36.dp)
+                    IconKey(HwIcon.HELP, "About & help", false, onHelp, size = 36.dp)
                     Spacer(Modifier.width(8.dp))
                     HwKey(if (running) "STOP" else "START", running, onStartStop, height = 36.dp, bold = true)
                 }
