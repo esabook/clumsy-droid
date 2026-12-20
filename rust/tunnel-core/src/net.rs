@@ -144,6 +144,11 @@ pub trait FlowHooks: Send + 'static {
     /// may keep it until then to read the connection's state (`TCP_INFO`) or set its options
     /// (`SO_RCVBUF`, ...). They must not close it, nor read or write data on it.
     fn on_connected(&mut self, _flow: &Flow, _fd: RawFd, _now: u64) {}
+    /// A TCP flow's socket to the server, protected but not yet connected: the place to set
+    /// options the handshake carries (`SO_RCVBUF` sizes the window the SYN advertises). The
+    /// same rules as for [`FlowHooks::on_connected`]'s `fd`; if the connection fails,
+    /// `on_close` follows.
+    fn before_connect(&mut self, _flow: &Flow, _fd: RawFd, _now: u64) {}
     /// How many bytes the stack may read from the server of a TCP flow now (the stack never
     /// reads more than its own per-turn budget either). 0 leaves the server's data in the
     /// socket, so TCP slows the server down; say in [`FlowHooks::wake_in_ms`] when to ask again.
@@ -426,7 +431,8 @@ fn sockaddr(a: &SocketAddr) -> (libc::sockaddr_storage, libc::socklen_t) {
 
 /// A non-blocking socket towards `to`, protected, with `connect` started.
 /// `Ok(true)`: connected already; `Ok(false)`: connecting (TCP only).
-fn open_socket(to: &SocketAddr, ty: i32, proto: i32, protect: &mut Protect) -> io::Result<(OwnedFd, bool)> {
+/// A socket to `to`, protected (`protect` may also set options before it connects).
+fn open_socket(to: &SocketAddr, ty: i32, proto: i32, protect: &mut dyn FnMut(RawFd) -> bool) -> io::Result<(OwnedFd, bool)> {
     let family = if to.is_ipv4() { libc::AF_INET } else { libc::AF_INET6 };
     // SAFETY: plain syscall; the result is checked before it is owned.
     let fd = unsafe { libc::socket(family, ty | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC, proto) };
@@ -976,7 +982,7 @@ impl<H: FlowHooks> Stack<H> {
                     self.hooks.on_close(&flow);
                     continue;
                 }
-                let Ok((fd, _)) = open_socket(&flow.remote, libc::SOCK_DGRAM, 0, &mut self.protect) else {
+                let Ok((fd, _)) = open_socket(&flow.remote, libc::SOCK_DGRAM, 0, &mut *self.protect) else {
                     self.hooks.on_close(&flow);
                     continue;
                 };
@@ -1167,7 +1173,16 @@ impl<H: FlowHooks> Stack<H> {
         let own = MTU - if v6 { 40 } else { 20 } - 20;
         let client_mss = mss.map_or(if v6 { 1220 } else { 536 }, |m| m as usize);
         let isn = self.isn.hash_one((seg.src, seg.dst, self.clock.elapsed().as_nanos())) as u32;
-        let (fd, connected) = match open_socket(&seg.dst, libc::SOCK_STREAM, 0, &mut self.protect) {
+        let flow = Flow::tcp(key);
+        let (protect, hooks) = (&mut self.protect, &mut self.hooks);
+        let mut before = |fd: RawFd| {
+            let ok = protect(fd);
+            if ok {
+                hooks.before_connect(&flow, fd, now);
+            }
+            ok
+        };
+        let (fd, connected) = match open_socket(&seg.dst, libc::SOCK_STREAM, 0, &mut before) {
             Ok(r) => r,
             Err(_) => {
                 self.hooks.on_close(&Flow::tcp(key));
@@ -1317,7 +1332,7 @@ impl<H: FlowHooks> Stack<H> {
                 Verdict::Reject => return self.out.unreachable(b, info),
                 Verdict::Drop => return,
             }
-            let Ok((fd, _)) = open_socket(&remote, libc::SOCK_DGRAM, 0, &mut self.protect) else {
+            let Ok((fd, _)) = open_socket(&remote, libc::SOCK_DGRAM, 0, &mut *self.protect) else {
                 self.hooks.on_close(&Flow::udp(key));
                 return;
             };
@@ -1381,7 +1396,7 @@ impl<H: FlowHooks> Stack<H> {
         if !self.ping.contains_key(&key) {
             let proto = if info.is_v6 { libc::IPPROTO_ICMPV6 } else { libc::IPPROTO_ICMP };
             // Unprivileged ICMP echo sockets (net.ipv4.ping_group_range); Android allows them.
-            let Ok((fd, _)) = open_socket(&SocketAddr::new(remote, 0), libc::SOCK_DGRAM, proto, &mut self.protect)
+            let Ok((fd, _)) = open_socket(&SocketAddr::new(remote, 0), libc::SOCK_DGRAM, proto, &mut *self.protect)
             else {
                 return;
             };
@@ -2106,6 +2121,8 @@ mod tests {
         /// whether that socket was still open.
         connected: Vec<(Flow, RawFd, Option<SocketAddr>)>,
         open_at_close: Vec<bool>,
+        /// Flows whose socket the hooks saw before it connected (and whether it had no peer).
+        before: Vec<(Flow, bool)>,
         /// Verdicts to hand out at the next turn.
         verdicts: Vec<(Flow, Verdict)>,
     }
@@ -2165,6 +2182,13 @@ mod tests {
         }
         fn on_connected(&mut self, flow: &Flow, fd: RawFd, _now: u64) {
             self.connected.push((*flow, fd, own(fd)));
+        }
+        fn before_connect(&mut self, flow: &Flow, fd: RawFd, _now: u64) {
+            // Not connected yet: no peer.
+            let mut ss: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
+            let mut len = std::mem::size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+            let r = unsafe { libc::getpeername(fd, (&mut ss as *mut libc::sockaddr_storage).cast(), &mut len) };
+            self.before.push((*flow, r != 0));
         }
         fn on_close(&mut self, flow: &Flow) {
             self.closed.push(*flow);
@@ -2367,6 +2391,8 @@ mod tests {
         assert_eq!(h.connected.len(), 2);
         assert_eq!(h.closed.len(), 2);
         assert_eq!(h.open_at_close, [true, true]);
+        assert_eq!(h.before.len(), 2, "each socket seen before its connect");
+        assert!(h.before.iter().all(|b| b.1), "and not connected then");
     }
 
     #[test]
