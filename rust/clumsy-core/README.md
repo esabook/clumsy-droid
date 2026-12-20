@@ -10,14 +10,27 @@ Rust on real code and to measure whether moving the data plane to native is wort
 | `hosts.rs` | `object Hosts` | global + locks → a struct owned by one thread |
 | `random.rs` | `java.util.Random` | bit-exact, so a seed replays the same run |
 | `pipeline.rs` | `impair/Pipeline.kt` | thread + lock + wall clock → `submit`/`poll`/`next_deadline` state machine |
-| `engine.rs` | `vpn/TunThread.kt` | 3 threads → 1 thread, `poll(2)` on TUN fd + eventfd |
+| `engine.rs` | `vpn/TunThread.kt` | 3 threads → 1 thread, `poll(2)` on TUN fd + eventfd + sockets |
+| `net.rs` | `vpn/ConnectionHandler.kt`, `Connection*.kt`, the NIO service | selector thread + locked sessions → sessions owned by the loop, in the same `poll` |
 
-What crosses JNI is control only (`Engine`: `update`, `set_paused`, `reseed`, `snapshot`,
-`stop`, plus `filter_check`/`filter_normalize`), never a packet: Kotlin hands over the TUN fd
-(`ParcelFileDescriptor.detachFd()`) and the loop reads and writes it itself.
+What crosses JNI is control only (`Engine`: `start`, `update`, `set_paused`, `reseed`,
+`set_ipv6_upstream`, `cut_all`, `snapshot`, `stop`, plus `filter_check`/`filter_normalize`),
+never a packet: Kotlin hands over the TUN fd (`ParcelFileDescriptor.detachFd()`) and the loop
+reads and writes it itself. The one call back into Kotlin is `SocketProtector.protect(fd)`
+(`VpnService.protect`), once per new socket.
 
-**Not ported:** the TCP/UDP termination (`ConnectionHandler.kt` and friends), so there is no
-`start(fd)` for the app yet. `engine::Network` is where it goes; tests use a reflector.
+**Termination (`net.rs`, 2026-12-20):** TCP, UDP, ping (unprivileged ICMP sockets) and the
+empty-AAAA answer, IPv4 and IPv6. Not a line-by-line port; where it differs from Kotlin, on
+purpose (each explained at the top of `net.rs`):
+- connects upstream on the SYN and answers SYN-ACK only once connected (refused → RST;
+  server-first protocols work; Kotlin connected lazily on the first data);
+- the app's FIN half-closes upstream instead of closing both ways;
+- flow control both ways (client window, window scaling, our window = room in a 1 MB buffer);
+  Kotlin buffered without limit, which a bandwidth limit could fill;
+- data goes upstream as it arrives, not on PSH; ACKs at most one per session per loop turn;
+- UDP/ping sessions expire when idle.
+
+Not wired into the app yet: `ClumsyVpnService` still starts `TunThread`.
 
 ## Run
 
@@ -47,8 +60,8 @@ Bindings are generated from the debug build: `strip = true` removes the UniFFI m
     pipeline now keeps its own.
   - Filter numbers went through `toIntOrNull`, which on the JVM takes any script's digits
     (`port ٤٤٣` was port 443). ASCII only now, as in Rust.
-- **Size (arm64, stripped):** 433 KB. A Rust lib with nothing in it is already 333 KB (std);
-  UniFFI adds ~3 KB, this code ~95 KB. UniFFI's Kotlin side needs JNA (its own `.so` + jar).
+- **Size (arm64, stripped):** 433 KB, 536 KB with `net.rs`. A Rust lib with nothing in it is
+  already 333 KB (std); UniFFI adds ~3 KB, the packet path ~95 KB, the termination ~100 KB. UniFFI's Kotlin side needs JNA (its own `.so` + jar).
 - **Speed, per packet** (same workload: `examples/bench.rs` and `PacketBench` in BenchTest.kt):
 
   | | filter (remote end + match) | checksum, 1400 B |

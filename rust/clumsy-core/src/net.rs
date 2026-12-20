@@ -1,0 +1,1419 @@
+//! The network side of the tunnel: ends the app's TCP, UDP and ping traffic here and carries
+//! it over real sockets. Port of ConnectionHandler.kt, Connection(Manager).kt and the NIO
+//! service (SocketNIODataService, SocketChannelReader/Writer).
+//!
+//! Kotlin: a NIO thread with a selector, locks around every session, a thread pool for pings.
+//! Rust: a [`Stack`] owned by the engine's loop. Its sockets join the loop's `poll(2)` and
+//! everything runs on that one thread, so a session is a plain struct and nothing is locked.
+//!
+//! Where it does not copy Kotlin, on purpose:
+//! - TCP connects upstream on the SYN and answers SYN-ACK only once that worked (Kotlin
+//!   answered at once and connected on the first data). A refused port is an RST, the
+//!   handshake takes the real round trip, and server-first protocols (SMTP, SSH banners) work.
+//! - The client's FIN half-closes the upstream socket (`shutdown(SHUT_WR)`) and the server
+//!   can go on sending; Kotlin closed both ways.
+//! - Both directions are flow controlled: the upstream socket is read only as far as the
+//!   client's window allows, and the window we advertise is the room left in our buffer for
+//!   the upstream socket. Kotlin read and buffered without limit. Window scaling is offered
+//!   when the client offers it, or the window would stop at 64 KB.
+//! - Client data goes upstream as it arrives, not on PSH only.
+//! - ACKs owed to the client go out once per turn of the loop, not once per segment.
+//! - Ping uses the kernel's unprivileged ICMP sockets, in the same loop; Kotlin called
+//!   `InetAddress.isReachable` on a thread pool and answered after it returned.
+//! - UDP and ping sessions expire when idle; Kotlin kept them until the tunnel closed.
+//!
+//! No retransmission towards the app: the inbound pipeline never loses a TCP segment (a drop
+//! is delivered late, see pipeline.rs), and the loop writes to the TUN, which does not drop.
+
+use crate::engine::Network;
+use crate::packet::{u16_at, PacketInfo, PROTO_ICMP, PROTO_ICMPV6, PROTO_TCP, PROTO_UDP};
+use std::collections::HashMap;
+use std::hash::BuildHasher;
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::time::Instant;
+
+/// Marks a socket as not going through the VPN (`VpnService.protect`). False: it could not.
+pub type Protect = Box<dyn FnMut(RawFd) -> bool + Send>;
+
+/// The tunnel's MTU, as TunThread.MTU.
+pub const MTU: usize = 1500;
+
+pub(crate) const FIN: u8 = 0x01;
+pub(crate) const SYN: u8 = 0x02;
+const RST: u8 = 0x04;
+const PSH: u8 = 0x08;
+pub(crate) const ACK: u8 = 0x10;
+
+/// Client data waiting for the upstream socket, per session; also the most we advertise.
+const UP_BUF: usize = 1 << 20;
+/// Our window scale: UP_BUF >> 5 fits in 16 bits.
+const OUR_WS: u8 = 5;
+/// Most data in flight to the client, whatever window it advertises.
+const MAX_IN_FLIGHT: u32 = 8 << 20;
+/// Most read from one socket per turn, so one busy download does not starve the rest.
+const READ_BUDGET: usize = 256 * 1024;
+const UDP_IDLE_MS: u64 = 120_000;
+const DNS_IDLE_MS: u64 = 10_000;
+const PING_IDLE_MS: u64 = 10_000;
+/// A TCP session that is closing and hears nothing more is forgotten after this.
+const CLOSING_IDLE_MS: u64 = 120_000;
+const MAINTAIN_EVERY_MS: u64 = 1000;
+
+/// (app side, remote side) of a TCP or UDP session.
+type Key = (SocketAddr, SocketAddr);
+/// (app address, remote address, echo identifier) of a ping session.
+type PingKey = (IpAddr, IpAddr, u16);
+
+// ------------------------------------------------------------------ building packets
+
+/// Packets for the app, and the IPv4 identification counter they share.
+#[derive(Default)]
+pub(crate) struct Out {
+    pub(crate) packets: Vec<Vec<u8>>,
+    ip_id: u16,
+}
+
+fn sum16(b: &[u8]) -> u64 {
+    let (words, rest) = b.as_chunks::<2>();
+    let mut s: u64 = words.iter().map(|w| u16::from_be_bytes(*w) as u64).sum();
+    if let [last] = rest {
+        s += (*last as u64) << 8;
+    }
+    s
+}
+
+fn fold(mut s: u64) -> u16 {
+    while s >> 16 != 0 {
+        s = (s & 0xFFFF) + (s >> 16);
+    }
+    !(s as u16)
+}
+
+impl Out {
+    /// An IP packet from `src` to `dst` around the transport bytes `write` appends, with every
+    /// checksum filled in. The transport's checksum field must be zero when `write` returns.
+    fn ip(&mut self, src: IpAddr, dst: IpAddr, proto: u8, len: usize, write: impl FnOnce(&mut Vec<u8>)) {
+        let v6 = src.is_ipv6();
+        let ihl = if v6 { 40 } else { 20 };
+        let mut p = Vec::with_capacity(ihl + len);
+        match (src, dst) {
+            (IpAddr::V4(s), IpAddr::V4(d)) => {
+                self.ip_id = self.ip_id.wrapping_add(1);
+                p.extend_from_slice(&[0x45, 0]);
+                p.extend_from_slice(&((ihl + len) as u16).to_be_bytes());
+                p.extend_from_slice(&self.ip_id.to_be_bytes());
+                p.extend_from_slice(&[0x40, 0, 64, proto, 0, 0]); // don't fragment, TTL 64
+                p.extend_from_slice(&s.octets());
+                p.extend_from_slice(&d.octets());
+            }
+            (IpAddr::V6(s), IpAddr::V6(d)) => {
+                p.extend_from_slice(&[0x60, 0, 0, 0]);
+                p.extend_from_slice(&(len as u16).to_be_bytes());
+                p.extend_from_slice(&[proto, 64]);
+                p.extend_from_slice(&s.octets());
+                p.extend_from_slice(&d.octets());
+            }
+            _ => return,
+        }
+        write(&mut p);
+        debug_assert_eq!(p.len(), ihl + len);
+        if !v6 {
+            let c = fold(sum16(&p[..20]));
+            p[10..12].copy_from_slice(&c.to_be_bytes());
+        }
+        let at = ihl + if proto == PROTO_TCP { 16 } else if proto == PROTO_UDP { 6 } else { 2 };
+        let mut s = sum16(&p[ihl..]);
+        if proto != PROTO_ICMP {
+            let addrs = if v6 { &p[8..40] } else { &p[12..20] };
+            s += sum16(addrs) + proto as u64 + len as u64;
+        }
+        let mut c = fold(s);
+        if c == 0 && proto == PROTO_UDP {
+            c = 0xFFFF; // UDP: 0 means "no checksum"
+        }
+        p[at..at + 2].copy_from_slice(&c.to_be_bytes());
+        self.packets.push(p);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn tcp(&mut self, from: SocketAddr, to: SocketAddr, seq: u32, ack: u32, flags: u8, wnd: u16, opts: &[u8], data: &[u8]) {
+        debug_assert_eq!(opts.len() % 4, 0);
+        let hl = 20 + opts.len();
+        self.ip(from.ip(), to.ip(), PROTO_TCP, hl + data.len(), |p| {
+            p.extend_from_slice(&from.port().to_be_bytes());
+            p.extend_from_slice(&to.port().to_be_bytes());
+            p.extend_from_slice(&seq.to_be_bytes());
+            p.extend_from_slice(&ack.to_be_bytes());
+            p.extend_from_slice(&[(hl as u8 / 4) << 4, flags]);
+            p.extend_from_slice(&wnd.to_be_bytes());
+            p.extend_from_slice(&[0, 0, 0, 0]); // checksum, urgent pointer
+            p.extend_from_slice(opts);
+            p.extend_from_slice(data);
+        });
+    }
+
+    fn udp(&mut self, from: SocketAddr, to: SocketAddr, data: &[u8]) {
+        let len = 8 + data.len();
+        self.ip(from.ip(), to.ip(), PROTO_UDP, len, |p| {
+            p.extend_from_slice(&from.port().to_be_bytes());
+            p.extend_from_slice(&to.port().to_be_bytes());
+            p.extend_from_slice(&(len as u16).to_be_bytes());
+            p.extend_from_slice(&[0, 0]);
+            p.extend_from_slice(data);
+        });
+    }
+
+    /// An RST for a segment that belongs to no session (RFC 9293 3.10.7.1).
+    fn rst_for(&mut self, seg: &Seg) {
+        if seg.flags & ACK != 0 {
+            self.tcp(seg.dst, seg.src, seg.ack, 0, RST, 0, &[], &[]);
+        } else {
+            let ack = seg.seq.wrapping_add(seg.seq_len());
+            self.tcp(seg.dst, seg.src, 0, ack, RST | ACK, 0, &[], &[]);
+        }
+    }
+}
+
+// ------------------------------------------------------------------ reading packets
+
+fn addrs(b: &[u8], info: &PacketInfo) -> (IpAddr, IpAddr) {
+    let ip = |at: usize| -> IpAddr {
+        if info.is_v6 {
+            let o: [u8; 16] = b[at..at + 16].try_into().unwrap();
+            IpAddr::V6(Ipv6Addr::from(o))
+        } else {
+            let o: [u8; 4] = b[at..at + 4].try_into().unwrap();
+            IpAddr::V4(Ipv4Addr::from(o))
+        }
+    };
+    (ip(info.src_at()), ip(info.dst_at()))
+}
+
+/// A TCP segment from the app.
+struct Seg<'a> {
+    src: SocketAddr,
+    dst: SocketAddr,
+    seq: u32,
+    ack: u32,
+    flags: u8,
+    wnd: u16,
+    opts: &'a [u8],
+    data: &'a [u8],
+}
+
+impl<'a> Seg<'a> {
+    fn parse(b: &'a [u8], info: &PacketInfo) -> Option<Self> {
+        let t = info.ip_header_len;
+        let hl = info.payload_offset - t;
+        if hl < 20 {
+            return None;
+        }
+        let (s, d) = addrs(b, info);
+        let u32_at = |i: usize| u32::from_be_bytes(b[i..i + 4].try_into().unwrap());
+        Some(Seg {
+            src: SocketAddr::new(s, u16_at(b, t)),
+            dst: SocketAddr::new(d, u16_at(b, t + 2)),
+            seq: u32_at(t + 4),
+            ack: u32_at(t + 8),
+            flags: b[t + 13],
+            wnd: u16_at(b, t + 14),
+            opts: &b[t + 20..info.payload_offset],
+            data: &b[info.payload_offset..info.total_len],
+        })
+    }
+
+    /// Sequence space the segment takes: its data, plus one each for SYN and FIN.
+    fn seq_len(&self) -> u32 {
+        self.data.len() as u32 + (self.flags & SYN != 0) as u32 + (self.flags & FIN != 0) as u32
+    }
+
+    /// (MSS, window scale) options of a SYN.
+    fn syn_options(&self) -> (Option<u16>, Option<u8>) {
+        let (mut mss, mut ws) = (None, None);
+        let o = self.opts;
+        let mut i = 0;
+        while i < o.len() {
+            match o[i] {
+                0 => break,
+                1 => i += 1,
+                kind => {
+                    let Some(&len) = o.get(i + 1) else { break };
+                    let len = len as usize;
+                    if len < 2 || i + len > o.len() {
+                        break;
+                    }
+                    match (kind, len) {
+                        (2, 4) => mss = Some(u16_at(o, i + 2)),
+                        (3, 3) => ws = Some(o[i + 2].min(14)),
+                        _ => {}
+                    }
+                    i += len;
+                }
+            }
+        }
+        (mss, ws)
+    }
+}
+
+/// a < b in sequence space.
+fn seq_lt(a: u32, b: u32) -> bool {
+    (a.wrapping_sub(b) as i32) < 0
+}
+
+// ------------------------------------------------------------------ sockets
+
+fn os_err() -> io::Error {
+    io::Error::last_os_error()
+}
+
+fn sockaddr(a: &SocketAddr) -> (libc::sockaddr_storage, libc::socklen_t) {
+    // SAFETY: sockaddr_storage is plain data; all zeros is a valid value.
+    let mut ss: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
+    let len = match a {
+        SocketAddr::V4(a) => {
+            // SAFETY: sockaddr_storage is large enough and aligned for sockaddr_in.
+            let sin = unsafe { &mut *(&mut ss as *mut _ as *mut libc::sockaddr_in) };
+            sin.sin_family = libc::AF_INET as libc::sa_family_t;
+            sin.sin_port = a.port().to_be();
+            sin.sin_addr.s_addr = u32::from_ne_bytes(a.ip().octets());
+            std::mem::size_of::<libc::sockaddr_in>()
+        }
+        SocketAddr::V6(a) => {
+            // SAFETY: as above, for sockaddr_in6.
+            let sin6 = unsafe { &mut *(&mut ss as *mut _ as *mut libc::sockaddr_in6) };
+            sin6.sin6_family = libc::AF_INET6 as libc::sa_family_t;
+            sin6.sin6_port = a.port().to_be();
+            sin6.sin6_addr.s6_addr = a.ip().octets();
+            sin6.sin6_scope_id = a.scope_id();
+            std::mem::size_of::<libc::sockaddr_in6>()
+        }
+    };
+    (ss, len as libc::socklen_t)
+}
+
+/// A non-blocking socket towards `to`, protected, with `connect` started.
+/// `Ok(true)`: connected already; `Ok(false)`: connecting (TCP only).
+fn open_socket(to: &SocketAddr, ty: i32, proto: i32, protect: &mut Protect) -> io::Result<(OwnedFd, bool)> {
+    let family = if to.is_ipv4() { libc::AF_INET } else { libc::AF_INET6 };
+    // SAFETY: plain syscall; the result is checked before it is owned.
+    let fd = unsafe { libc::socket(family, ty | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC, proto) };
+    if fd < 0 {
+        return Err(os_err());
+    }
+    // SAFETY: a fresh descriptor nobody else owns.
+    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+    if !protect(fd.as_raw_fd()) {
+        return Err(io::Error::other("protect failed"));
+    }
+    if ty == libc::SOCK_STREAM {
+        set_int(&fd, libc::IPPROTO_TCP, libc::TCP_NODELAY, 1);
+        set_int(&fd, libc::SOL_SOCKET, libc::SO_KEEPALIVE, 1);
+    }
+    let (ss, len) = sockaddr(to);
+    // SAFETY: ss is a valid sockaddr of `len` bytes.
+    let r = unsafe { libc::connect(fd.as_raw_fd(), (&ss as *const libc::sockaddr_storage).cast(), len) };
+    if r == 0 {
+        return Ok((fd, true));
+    }
+    let e = os_err();
+    if e.raw_os_error() == Some(libc::EINPROGRESS) {
+        Ok((fd, false))
+    } else {
+        Err(e)
+    }
+}
+
+fn set_int(fd: &OwnedFd, level: i32, name: i32, v: i32) {
+    // SAFETY: setsockopt with a pointer to a live i32 and its size.
+    unsafe {
+        libc::setsockopt(fd.as_raw_fd(), level, name, (&v as *const i32).cast(), 4);
+    }
+}
+
+/// Closes with an RST instead of a FIN: SO_LINGER on, timeout 0.
+fn abort(fd: OwnedFd) {
+    let l = libc::linger { l_onoff: 1, l_linger: 0 };
+    // SAFETY: setsockopt with a pointer to a live linger and its size.
+    unsafe {
+        libc::setsockopt(
+            fd.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_LINGER,
+            (&l as *const libc::linger).cast(),
+            std::mem::size_of::<libc::linger>() as libc::socklen_t,
+        );
+    }
+}
+
+fn so_error(fd: &OwnedFd) -> i32 {
+    let mut v: i32 = 0;
+    let mut len = 4 as libc::socklen_t;
+    // SAFETY: getsockopt into a live i32 with its size.
+    let r = unsafe { libc::getsockopt(fd.as_raw_fd(), libc::SOL_SOCKET, libc::SO_ERROR, (&mut v as *mut i32).cast(), &mut len) };
+    if r < 0 { os_err().raw_os_error().unwrap_or(libc::EIO) } else { v }
+}
+
+/// recv(2) without blocking. `Ok(None)`: nothing to read now.
+fn recv(fd: &OwnedFd, buf: &mut [u8]) -> io::Result<Option<usize>> {
+    loop {
+        // SAFETY: reading into a buffer we own, at most its length.
+        let n = unsafe { libc::recv(fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len(), libc::MSG_DONTWAIT) };
+        if n >= 0 {
+            return Ok(Some(n as usize));
+        }
+        let e = os_err();
+        match e.kind() {
+            io::ErrorKind::Interrupted => continue,
+            io::ErrorKind::WouldBlock => return Ok(None),
+            _ => return Err(e),
+        }
+    }
+}
+
+/// send(2) without blocking and without SIGPIPE. `Ok(0)`: the socket is full.
+fn send(fd: &OwnedFd, data: &[u8]) -> io::Result<usize> {
+    loop {
+        // SAFETY: writing from a buffer we own, at most its length.
+        let n = unsafe {
+            libc::send(fd.as_raw_fd(), data.as_ptr().cast(), data.len(), libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL)
+        };
+        if n >= 0 {
+            return Ok(n as usize);
+        }
+        let e = os_err();
+        match e.kind() {
+            io::ErrorKind::Interrupted => continue,
+            io::ErrorKind::WouldBlock => return Ok(0),
+            _ => return Err(e),
+        }
+    }
+}
+
+// ------------------------------------------------------------------ sessions
+
+struct Tcp {
+    fd: OwnedFd,
+    client: SocketAddr,
+    remote: SocketAddr,
+    /// SYN-ACK sent: the upstream socket connected.
+    open: bool,
+    client_isn: u32,
+    our_isn: u32,
+    /// Next sequence number expected from the client.
+    rcv_nxt: u32,
+    /// Oldest of ours the client has not acknowledged, and the next we send.
+    snd_una: u32,
+    snd_nxt: u32,
+    /// The client's window in bytes (scale applied).
+    client_wnd: u32,
+    /// The client's window scale, when it offered one (we then offer ours).
+    client_ws: Option<u8>,
+    /// Largest payload per segment to the client.
+    mss: usize,
+    /// Client data not yet written upstream: `to_up[to_up_at..]`.
+    to_up: Vec<u8>,
+    to_up_at: usize,
+    /// The window last advertised, in bytes.
+    adv_wnd: usize,
+    need_ack: bool,
+    client_fin: bool,
+    up_shut: bool,
+    up_eof: bool,
+    fin_sent: bool,
+    fin_acked: bool,
+    last_seen: u64,
+}
+
+impl Tcp {
+    fn pending(&self) -> usize {
+        self.to_up.len() - self.to_up_at
+    }
+
+    fn in_flight(&self) -> u32 {
+        self.snd_nxt.wrapping_sub(self.snd_una)
+    }
+
+    /// Bytes the client's window lets us send now.
+    fn room(&self) -> usize {
+        self.client_wnd.min(MAX_IN_FLIGHT).saturating_sub(self.in_flight()) as usize
+    }
+
+    /// Whether to read upstream: not before a whole segment fits (no silly window), unless
+    /// nothing is in flight, or the client would wait for data that never comes.
+    fn wants_read(&self) -> bool {
+        let room = self.room();
+        self.open && !self.up_eof && room > 0 && (room >= self.mss || self.in_flight() == 0)
+    }
+
+    fn window_field(&mut self) -> u16 {
+        let free = UP_BUF - self.pending();
+        self.adv_wnd = free;
+        let scaled = if self.client_ws.is_some() { free >> OUR_WS } else { free };
+        scaled.min(65535) as u16
+    }
+
+    fn segment(&mut self, out: &mut Out, seq: u32, flags: u8, data: &[u8]) {
+        let wnd = self.window_field();
+        out.tcp(self.remote, self.client, seq, self.rcv_nxt, flags, wnd, &[], data);
+        if flags & ACK != 0 {
+            self.need_ack = false;
+        }
+    }
+
+    fn syn_ack(&mut self, out: &mut Out) {
+        let mss = (self.mss as u16).to_be_bytes();
+        let mut opts = vec![2, 4, mss[0], mss[1]];
+        if self.client_ws.is_some() {
+            opts.extend_from_slice(&[1, 3, 3, OUR_WS]);
+        }
+        // The window in a SYN is never scaled.
+        let wnd = UP_BUF.min(65535) as u16;
+        out.tcp(self.remote, self.client, self.our_isn, self.rcv_nxt, SYN | ACK, wnd, &opts, &[]);
+    }
+
+    fn rst(&self, out: &mut Out) {
+        out.tcp(self.remote, self.client, self.snd_nxt, self.rcv_nxt, RST | ACK, 0, &[], &[]);
+    }
+
+    /// Writes what the client sent upstream. Err: the upstream socket is broken.
+    fn flush_up(&mut self) -> io::Result<()> {
+        while self.pending() > 0 {
+            let n = send(&self.fd, &self.to_up[self.to_up_at..])?;
+            if n == 0 {
+                break;
+            }
+            self.to_up_at += n;
+        }
+        if self.pending() == 0 {
+            self.to_up.clear();
+            self.to_up_at = 0;
+            if self.client_fin && !self.up_shut {
+                // SAFETY: shutdown on a socket we own.
+                unsafe { libc::shutdown(self.fd.as_raw_fd(), libc::SHUT_WR) };
+                self.up_shut = true;
+            }
+        } else if self.to_up_at >= UP_BUF / 2 {
+            self.to_up.drain(..self.to_up_at);
+            self.to_up_at = 0;
+        }
+        // The client stops at a small window: tell it when there is room again.
+        let free = UP_BUF - self.pending();
+        if self.adv_wnd < UP_BUF / 4 && free >= UP_BUF / 2 {
+            self.need_ack = true;
+        }
+        Ok(())
+    }
+
+    /// Reads upstream as far as the client's window allows and sends it on in segments.
+    /// Err: the upstream socket is broken.
+    fn read_up(&mut self, out: &mut Out, buf: &mut [u8]) -> io::Result<()> {
+        let mut budget = READ_BUDGET;
+        while self.wants_read() && budget > 0 {
+            let want = self.room().min(budget).min(buf.len());
+            match recv(&self.fd, &mut buf[..want])? {
+                None => break,
+                Some(0) => self.up_eof = true,
+                Some(n) => {
+                    budget -= n;
+                    let mut chunks = buf[..n].chunks(self.mss).peekable();
+                    while let Some(c) = chunks.next() {
+                        // PSH on the last segment of a read, as SocketChannelReader did.
+                        let flags = if chunks.peek().is_none() { ACK | PSH } else { ACK };
+                        let seq = self.snd_nxt;
+                        self.segment(out, seq, flags, c);
+                        self.snd_nxt = self.snd_nxt.wrapping_add(c.len() as u32);
+                    }
+                }
+            }
+        }
+        if self.up_eof && !self.fin_sent {
+            let seq = self.snd_nxt;
+            self.segment(out, seq, FIN | ACK, &[]);
+            self.snd_nxt = self.snd_nxt.wrapping_add(1);
+            self.fin_sent = true;
+        }
+        Ok(())
+    }
+
+    fn done(&self) -> bool {
+        self.client_fin && self.fin_acked
+    }
+
+    fn closing(&self) -> bool {
+        self.client_fin || self.fin_sent
+    }
+}
+
+struct Udp {
+    fd: OwnedFd,
+    client: SocketAddr,
+    remote: SocketAddr,
+    last_seen: u64,
+}
+
+struct Ping {
+    fd: OwnedFd,
+    key: PingKey,
+    last_seen: u64,
+}
+
+#[derive(Clone, Copy)]
+enum Polled {
+    Tcp(Key),
+    Udp(Key),
+    Ping(PingKey),
+}
+
+// ------------------------------------------------------------------ the stack
+
+/// The TCP/UDP/ping termination. One per tunnel, driven by the engine's loop.
+pub struct Stack {
+    protect: Protect,
+    tcp: HashMap<Key, Tcp>,
+    udp: HashMap<Key, Udp>,
+    ping: HashMap<PingKey, Ping>,
+    /// Sessions that owe the client an ACK.
+    acks: Vec<Key>,
+    out: Out,
+    polled: Vec<Polled>,
+    buf: Vec<u8>,
+    ipv6_upstream: bool,
+    ipv4_only: bool,
+    clock: Instant,
+    last_maintain: u64,
+    isn: std::hash::RandomState,
+}
+
+impl Stack {
+    pub fn new(protect: Protect) -> Self {
+        Stack {
+            protect,
+            tcp: HashMap::new(),
+            udp: HashMap::new(),
+            ping: HashMap::new(),
+            acks: Vec::new(),
+            out: Out::default(),
+            polled: Vec::new(),
+            buf: vec![0; 64 * 1024],
+            ipv6_upstream: false,
+            ipv4_only: false,
+            clock: Instant::now(),
+            last_maintain: 0,
+            isn: std::hash::RandomState::new(),
+        }
+    }
+
+    /// Open sessions: (TCP, UDP, ping).
+    pub fn sessions(&self) -> (usize, usize, usize) {
+        (self.tcp.len(), self.udp.len(), self.ping.len())
+    }
+
+    fn now(&self) -> u64 {
+        self.clock.elapsed().as_millis() as u64
+    }
+
+    fn ipv6_allowed(&self) -> bool {
+        self.ipv6_upstream && !self.ipv4_only
+    }
+
+    // ---------------------------------------------------------------- TCP
+
+    fn on_tcp(&mut self, b: &[u8], info: &PacketInfo) {
+        let Some(seg) = Seg::parse(b, info) else { return };
+        let key = (seg.src, seg.dst);
+        if seg.flags & RST != 0 {
+            // The app gave up: reset upstream as well.
+            if let Some(s) = self.tcp.remove(&key) {
+                abort(s.fd);
+            }
+            return;
+        }
+        if seg.flags & SYN != 0 {
+            match self.tcp.get_mut(&key) {
+                // A retransmitted SYN: our SYN-ACK was lost or is late. While connecting the
+                // SYN-ACK is still to come.
+                Some(s) if s.open && seg.seq == s.client_isn => s.syn_ack(&mut self.out),
+                Some(_) => {}
+                None if seg.flags & ACK == 0 => self.open_tcp(&seg),
+                None => self.out.rst_for(&seg),
+            }
+            return;
+        }
+        let now = self.now();
+        let Some(s) = self.tcp.get_mut(&key) else {
+            if seg.flags & FIN != 0 && seg.flags & ACK != 0 {
+                // Its session is gone (closed, or after cut all): let it finish closing.
+                self.out.tcp(seg.dst, seg.src, seg.ack, seg.seq.wrapping_add(seg.seq_len()), ACK, 0, &[], &[]);
+            } else {
+                self.out.rst_for(&seg);
+            }
+            return;
+        };
+        if !s.open || seg.flags & ACK == 0 {
+            return; // nothing is valid before our SYN-ACK, or without ACK
+        }
+        s.last_seen = now;
+
+        if seq_lt(s.snd_una, seg.ack) && !seq_lt(s.snd_nxt, seg.ack) {
+            s.snd_una = seg.ack;
+        }
+        if s.fin_sent && seg.ack == s.snd_nxt {
+            s.fin_acked = true;
+        }
+        s.client_wnd = (seg.wnd as u32) << s.client_ws.unwrap_or(0);
+
+        let diff = seg.seq.wrapping_sub(s.rcv_nxt) as i32;
+        if diff > 0 {
+            // A segment before this one is missing (dropped or reordered on purpose): drop
+            // this one and repeat our ACK, so the client retransmits.
+            s.need_ack = true;
+        } else {
+            let behind = diff.unsigned_abs() as usize;
+            let mut all_in = true;
+            if seg.data.len() > behind && !s.client_fin {
+                let new = &seg.data[behind..];
+                let take = new.len().min(UP_BUF - s.pending());
+                s.to_up.extend_from_slice(&new[..take]);
+                s.rcv_nxt = s.rcv_nxt.wrapping_add(take as u32);
+                all_in = take == new.len();
+                s.need_ack = true;
+            } else if !seg.data.is_empty() {
+                s.need_ack = true; // all of it old: a retransmission
+            }
+            if seg.flags & FIN != 0 {
+                let fin_at = seg.seq.wrapping_add(seg.data.len() as u32);
+                if all_in && !s.client_fin && fin_at == s.rcv_nxt {
+                    s.rcv_nxt = s.rcv_nxt.wrapping_add(1);
+                    s.client_fin = true;
+                }
+                s.need_ack = true;
+            }
+        }
+        let broken = s.flush_up().is_err();
+        self.after_tcp(key, broken);
+    }
+
+    /// Resets a broken session, forgets a finished one, queues the ACK a session owes.
+    fn after_tcp(&mut self, key: Key, broken: bool) {
+        let Some(s) = self.tcp.get_mut(&key) else { return };
+        if broken {
+            s.rst(&mut self.out);
+            if let Some(s) = self.tcp.remove(&key) {
+                abort(s.fd);
+            }
+        } else if s.done() {
+            if s.need_ack {
+                let seq = s.snd_nxt;
+                s.segment(&mut self.out, seq, ACK, &[]);
+            }
+            self.tcp.remove(&key);
+        } else if s.need_ack {
+            self.acks.push(key);
+        }
+    }
+
+    fn open_tcp(&mut self, seg: &Seg) {
+        let (mss, ws) = seg.syn_options();
+        let v6 = seg.src.is_ipv6();
+        // Segments to the client: its MSS (RFC 9293 defaults when it sent none), at most what
+        // fits the tunnel's MTU.
+        let own = MTU - if v6 { 40 } else { 20 } - 20;
+        let client_mss = mss.map_or(if v6 { 1220 } else { 536 }, |m| m as usize);
+        let isn = self.isn.hash_one((seg.src, seg.dst, self.clock.elapsed().as_nanos())) as u32;
+        let (fd, connected) = match open_socket(&seg.dst, libc::SOCK_STREAM, 0, &mut self.protect) {
+            Ok(r) => r,
+            Err(_) => return self.out.rst_for(seg),
+        };
+        let key = (seg.src, seg.dst);
+        let mut s = Tcp {
+            fd,
+            client: seg.src,
+            remote: seg.dst,
+            open: false,
+            client_isn: seg.seq,
+            our_isn: isn,
+            rcv_nxt: seg.seq.wrapping_add(1),
+            snd_una: isn,
+            snd_nxt: isn.wrapping_add(1),
+            client_wnd: seg.wnd as u32,
+            client_ws: ws,
+            mss: client_mss.clamp(64, own),
+            to_up: Vec::new(),
+            to_up_at: 0,
+            adv_wnd: UP_BUF,
+            need_ack: false,
+            client_fin: false,
+            up_shut: false,
+            up_eof: false,
+            fin_sent: false,
+            fin_acked: false,
+            last_seen: self.now(),
+        };
+        if connected {
+            s.open = true;
+            s.syn_ack(&mut self.out);
+        }
+        self.tcp.insert(key, s);
+    }
+
+    fn tcp_ready(&mut self, key: Key, revents: i16) {
+        let Some(s) = self.tcp.get_mut(&key) else { return };
+        if !s.open {
+            if revents & (libc::POLLOUT | libc::POLLERR | libc::POLLHUP) == 0 {
+                return;
+            }
+            if so_error(&s.fd) == 0 {
+                s.open = true;
+                s.syn_ack(&mut self.out);
+            } else {
+                // Refused or unreachable: what the client would see without the tunnel.
+                let (client, remote, ack) = (s.client, s.remote, s.rcv_nxt);
+                self.out.tcp(remote, client, 0, ack, RST | ACK, 0, &[], &[]);
+                self.tcp.remove(&key);
+            }
+            return;
+        }
+        let mut broken = false;
+        if revents & libc::POLLOUT != 0 {
+            broken |= s.flush_up().is_err();
+        }
+        if !broken && revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 {
+            broken |= s.read_up(&mut self.out, &mut self.buf).is_err();
+        }
+        self.after_tcp(key, broken);
+    }
+
+    /// Every session at once, as when the device changes network: TCP clients get an RST at
+    /// the sequence they expect next, upstream sockets are reset, UDP sockets closed so the
+    /// next datagram leaves from a new port.
+    fn reset_all(&mut self) {
+        for (_, s) in self.tcp.drain() {
+            s.rst(&mut self.out);
+            abort(s.fd);
+        }
+        self.udp.clear();
+        self.ping.clear();
+        self.acks.clear();
+    }
+
+    // ---------------------------------------------------------------- UDP
+
+    fn on_udp(&mut self, b: &[u8], info: &PacketInfo) {
+        let t = info.ip_header_len;
+        if info.payload_offset != t + 8 {
+            return;
+        }
+        let (s, d) = addrs(b, info);
+        let client = SocketAddr::new(s, u16_at(b, t));
+        let remote = SocketAddr::new(d, u16_at(b, t + 2));
+        let data = &b[info.payload_offset..info.total_len];
+        if !self.ipv6_allowed()
+            && remote.port() == 53
+            && let Some(reply) = empty_aaaa_answer(data)
+        {
+            self.out.udp(remote, client, &reply);
+            return;
+        }
+        let now = self.now();
+        let key = (client, remote);
+        if !self.udp.contains_key(&key) {
+            let Ok((fd, _)) = open_socket(&remote, libc::SOCK_DGRAM, 0, &mut self.protect) else { return };
+            self.udp.insert(key, Udp { fd, client, remote, last_seen: now });
+        }
+        let u = self.udp.get_mut(&key).unwrap();
+        u.last_seen = now;
+        // A full socket buffer or an ICMP error: the datagram is lost, as UDP may.
+        let _ = send(&u.fd, data);
+    }
+
+    fn udp_ready(&mut self, key: Key) {
+        let Some(u) = self.udp.get_mut(&key) else { return };
+        let mut budget = READ_BUDGET;
+        while budget > 0 {
+            match recv(&u.fd, &mut self.buf) {
+                Ok(Some(n)) => {
+                    budget = budget.saturating_sub(n.max(1));
+                    // Too big for the tunnel in one piece: the app's stack would get a fragment
+                    // train we do not make. Rare (DNS over UDP stays small); dropped.
+                    if n + 48 <= 65535 {
+                        self.out.udp(u.remote, u.client, &self.buf[..n]);
+                    }
+                }
+                Ok(None) => break,
+                // ECONNREFUSED from an earlier datagram: no session to end, keep the socket.
+                Err(_) => break,
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- ping
+
+    fn on_ping(&mut self, b: &[u8], info: &PacketInfo) {
+        // PacketInfo puts the payload of anything but TCP and UDP at the end: the ICMP message
+        // starts right after the IP header.
+        let msg = &b[info.ip_header_len..info.total_len];
+        let request = if info.is_v6 { 128 } else { 8 };
+        if msg.len() < 8 || msg[0] != request || msg[1] != 0 {
+            return;
+        }
+        let (client, remote) = addrs(b, info);
+        let key = (client, remote, u16_at(msg, 4));
+        let now = self.now();
+        if !self.ping.contains_key(&key) {
+            let proto = if info.is_v6 { libc::IPPROTO_ICMPV6 } else { libc::IPPROTO_ICMP };
+            // Unprivileged ICMP echo sockets (net.ipv4.ping_group_range); Android allows them.
+            let Ok((fd, _)) = open_socket(&SocketAddr::new(remote, 0), libc::SOCK_DGRAM, proto, &mut self.protect)
+            else {
+                return;
+            };
+            self.ping.insert(key, Ping { fd, key, last_seen: now });
+        }
+        let p = self.ping.get_mut(&key).unwrap();
+        p.last_seen = now;
+        // The kernel sets its own identifier and the checksum.
+        let _ = send(&p.fd, msg);
+    }
+
+    fn ping_ready(&mut self, key: PingKey) {
+        let Some(p) = self.ping.get(&key) else { return };
+        while let Ok(Some(n)) = recv(&p.fd, &mut self.buf) {
+            let (client, remote, id) = p.key;
+            let reply = if client.is_ipv6() { 129 } else { 0 };
+            if n < 8 || self.buf[0] != reply {
+                continue;
+            }
+            let msg = &mut self.buf[..n];
+            msg[4..6].copy_from_slice(&id.to_be_bytes()); // the app's identifier back
+            msg[2..4].copy_from_slice(&[0, 0]);
+            let proto = if client.is_ipv6() { PROTO_ICMPV6 } else { PROTO_ICMP };
+            let msg = &self.buf[..n];
+            self.out.ip(remote, client, proto, n, |v| v.extend_from_slice(msg));
+        }
+    }
+
+    // ---------------------------------------------------------------- housekeeping
+
+    fn maintain(&mut self, now: u64) {
+        self.udp.retain(|k, u| {
+            let idle = if k.1.port() == 53 { DNS_IDLE_MS } else { UDP_IDLE_MS };
+            now.saturating_sub(u.last_seen) < idle
+        });
+        self.ping.retain(|_, p| now.saturating_sub(p.last_seen) < PING_IDLE_MS);
+        self.tcp.retain(|_, s| !(s.closing() && now.saturating_sub(s.last_seen) >= CLOSING_IDLE_MS));
+    }
+}
+
+/// The empty NOERROR reply to a plain DNS query for AAAA records, so apps never try IPv6
+/// addresses on a tunnel that drops IPv6. None for any other datagram.
+fn empty_aaaa_answer(b: &[u8]) -> Option<Vec<u8>> {
+    if b.len() < 17 {
+        return None;
+    }
+    let flags = u16_at(b, 2);
+    if flags & 0x8000 != 0 || u16_at(b, 4) != 1 {
+        return None;
+    }
+    let mut i = 12;
+    while i < b.len() && b[i] != 0 {
+        if b[i] & 0xC0 != 0 {
+            return None;
+        }
+        i += b[i] as usize + 1;
+    }
+    i += 1; // the terminating zero
+    if i + 4 > b.len() || u16_at(b, i) != 28 {
+        return None;
+    }
+    let mut r = b[..i + 4].to_vec(); // header and question only
+    r[2] = 0x80 | (b[2] & 0x79); // QR, keep opcode and RD
+    r[3] = 0x80; // RA, NOERROR
+    r[6..12].fill(0); // no answer, authority or additional records
+    Some(r)
+}
+
+impl Network for Stack {
+    fn send(&mut self, p: Vec<u8>) {
+        let Some(info) = PacketInfo::parse(&p) else { return };
+        if info.is_v6 && !self.ipv6_allowed() {
+            // With IPv4 only on a network that has IPv6, the tunnel's DNS servers may be IPv6
+            // ones: their queries still go out (and AAAA is answered empty).
+            let dns = self.ipv6_upstream
+                && info.is_udp()
+                && info.payload_offset == info.ip_header_len + 8
+                && u16_at(&p, info.ip_header_len + 2) == 53;
+            if !dns {
+                return;
+            }
+        }
+        match info.protocol {
+            PROTO_TCP => self.on_tcp(&p, &info),
+            PROTO_UDP => self.on_udp(&p, &info),
+            PROTO_ICMP if !info.is_v6 => self.on_ping(&p, &info),
+            PROTO_ICMPV6 if info.is_v6 => self.on_ping(&p, &info),
+            _ => {}
+        }
+    }
+
+    fn recv(&mut self, out: &mut Vec<Vec<u8>>) {
+        for key in std::mem::take(&mut self.acks) {
+            if let Some(s) = self.tcp.get_mut(&key)
+                && s.need_ack
+            {
+                let seq = s.snd_nxt;
+                s.segment(&mut self.out, seq, ACK, &[]);
+            }
+        }
+        out.append(&mut self.out.packets);
+    }
+
+    fn poll_fds(&mut self, fds: &mut Vec<libc::pollfd>) {
+        let now = self.now();
+        if now >= self.last_maintain + MAINTAIN_EVERY_MS {
+            self.maintain(now);
+            self.last_maintain = now;
+        }
+        self.polled.clear();
+        for (k, s) in &self.tcp {
+            let events = if !s.open {
+                libc::POLLOUT
+            } else {
+                (if s.wants_read() { libc::POLLIN } else { 0 }) | (if s.pending() > 0 { libc::POLLOUT } else { 0 })
+            };
+            // Nothing wanted: leave it out, or a hung-up socket would wake the loop forever.
+            if events != 0 {
+                fds.push(libc::pollfd { fd: s.fd.as_raw_fd(), events, revents: 0 });
+                self.polled.push(Polled::Tcp(*k));
+            }
+        }
+        for (k, u) in &self.udp {
+            fds.push(libc::pollfd { fd: u.fd.as_raw_fd(), events: libc::POLLIN, revents: 0 });
+            self.polled.push(Polled::Udp(*k));
+        }
+        for (k, p) in &self.ping {
+            fds.push(libc::pollfd { fd: p.fd.as_raw_fd(), events: libc::POLLIN, revents: 0 });
+            self.polled.push(Polled::Ping(*k));
+        }
+    }
+
+    fn ready(&mut self, fds: &[libc::pollfd]) {
+        let polled = std::mem::take(&mut self.polled);
+        for (pfd, who) in fds.iter().zip(&polled) {
+            if pfd.revents == 0 {
+                continue;
+            }
+            match *who {
+                Polled::Tcp(k) => self.tcp_ready(k, pfd.revents),
+                Polled::Udp(k) => self.udp_ready(k),
+                Polled::Ping(k) => self.ping_ready(k),
+            }
+        }
+        self.polled = polled;
+    }
+
+    fn configure(&mut self, ipv6_upstream: bool, ipv4_only: bool) {
+        self.ipv6_upstream = ipv6_upstream;
+        self.ipv4_only = ipv4_only;
+    }
+
+    fn cut_all(&mut self) {
+        self.reset_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The stack against real sockets on 127.0.0.1, driven the way the engine drives it, with
+    //! a hand-written TCP client standing in for the app.
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, UdpSocket};
+    use std::time::Duration;
+
+    const APP: &str = "10.111.222.1";
+
+    fn stack() -> Stack {
+        Stack::new(Box::new(|_| true))
+    }
+
+    /// One turn of the engine's loop: poll the stack's sockets, let it act, collect output.
+    fn turn(s: &mut Stack, wait_ms: i32) -> Vec<Vec<u8>> {
+        let mut fds = Vec::new();
+        s.poll_fds(&mut fds);
+        if !fds.is_empty() {
+            unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, wait_ms) };
+            s.ready(&fds);
+        }
+        let mut out = Vec::new();
+        s.recv(&mut out);
+        out
+    }
+
+    struct Got {
+        seq: u32,
+        ack: u32,
+        flags: u8,
+        wnd: u16,
+        opts: Vec<u8>,
+        data: Vec<u8>,
+    }
+
+    fn tcp_of(p: &[u8]) -> Got {
+        let info = PacketInfo::parse(p).expect("parses");
+        assert!(info.is_tcp());
+        // Every checksum we write must hold.
+        let mut copy = p.to_vec();
+        crate::packet::fix_transport_checksum(&mut copy, &info);
+        assert_eq!(copy, p, "TCP checksum");
+        if !info.is_v6 {
+            assert_eq!(fold(sum16(&p[..20])), 0, "IPv4 header checksum");
+        }
+        let seg = Seg::parse(p, &info).unwrap();
+        Got {
+            seq: seg.seq,
+            ack: seg.ack,
+            flags: seg.flags,
+            wnd: seg.wnd,
+            opts: seg.opts.to_vec(),
+            data: seg.data.to_vec(),
+        }
+    }
+
+    /// The app's side of one TCP connection, as plain numbers.
+    struct App {
+        me: SocketAddr,
+        to: SocketAddr,
+        seq: u32,
+        ack: u32,
+        wnd: u16,
+        out: Out,
+    }
+
+    impl App {
+        fn new(port: u16, to: SocketAddr) -> Self {
+            App { me: SocketAddr::new(APP.parse().unwrap(), port), to, seq: 1000, ack: 0, wnd: 65535, out: Out::default() }
+        }
+        fn send(&mut self, s: &mut Stack, flags: u8, opts: &[u8], data: &[u8]) {
+            self.out.tcp(self.me, self.to, self.seq, self.ack, flags, self.wnd, opts, data);
+            for p in self.out.packets.drain(..) {
+                s.send(p);
+            }
+            self.seq = self.seq.wrapping_add(data.len() as u32 + (flags & (SYN | FIN) != 0) as u32);
+        }
+        /// SYN (MSS 1460, window scale 7) up to an established connection.
+        fn connect(&mut self, s: &mut Stack) -> Got {
+            self.send(s, SYN, &[2, 4, 0x05, 0xB4, 1, 3, 3, 7], &[]);
+            let synack = until(s, |p| !p.is_empty()).remove(0);
+            let g = tcp_of(&synack);
+            assert_eq!(g.flags, SYN | ACK);
+            assert_eq!(g.ack, 1001);
+            self.ack = g.seq.wrapping_add(1);
+            self.send(s, ACK, &[], &[]);
+            g
+        }
+    }
+
+    /// Turns until `done` holds for everything received so far (at most 3 s).
+    fn until(s: &mut Stack, mut done: impl FnMut(&Vec<Vec<u8>>) -> bool) -> Vec<Vec<u8>> {
+        let mut got = Vec::new();
+        let end = Instant::now() + Duration::from_secs(3);
+        while !done(&got) {
+            assert!(Instant::now() < end, "timed out with {} packets", got.len());
+            got.extend(turn(s, 20));
+        }
+        got
+    }
+
+    #[test]
+    fn tcp_exchange_and_close_from_the_server() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = server.local_addr().unwrap();
+        let srv = std::thread::spawn(move || {
+            let (mut c, _) = server.accept().unwrap();
+            let mut buf = [0u8; 5];
+            c.read_exact(&mut buf).unwrap();
+            c.write_all(&buf.to_ascii_uppercase()).unwrap();
+            // closes: FIN to the app
+        });
+        let mut s = stack();
+        let mut app = App::new(40000, addr);
+        let synack = app.connect(&mut s);
+        assert_eq!(&synack.opts, &[2, 4, 0x05, 0xB4, 1, 3, 3, OUR_WS]);
+
+        app.send(&mut s, ACK | PSH, &[], b"hello");
+        let got = until(&mut s, |g| g.iter().any(|p| tcp_of(p).flags & FIN != 0));
+        let segs: Vec<Got> = got.iter().map(|p| tcp_of(p)).collect();
+        let data: Vec<u8> = segs.iter().flat_map(|g| g.data.clone()).collect();
+        assert_eq!(data, b"HELLO");
+        assert!(segs.iter().any(|g| g.ack == 1006), "hello acknowledged");
+        let fin = segs.last().unwrap();
+        assert_eq!(fin.flags, FIN | ACK);
+        srv.join().unwrap();
+
+        // The app acknowledges and closes its side; the session is then gone.
+        app.ack = fin.seq.wrapping_add(1);
+        app.send(&mut s, ACK, &[], &[]);
+        assert_eq!(s.sessions().0, 1);
+        app.send(&mut s, FIN | ACK, &[], &[]);
+        let last = turn(&mut s, 0);
+        assert_eq!(tcp_of(&last[0]).ack, app.seq);
+        assert_eq!(s.sessions().0, 0);
+    }
+
+    #[test]
+    fn half_close_from_the_app_keeps_the_download_going() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = server.local_addr().unwrap();
+        let srv = std::thread::spawn(move || {
+            let (mut c, _) = server.accept().unwrap();
+            let mut req = Vec::new();
+            c.read_to_end(&mut req).unwrap(); // until the app's FIN
+            c.write_all(&req.repeat(3)).unwrap();
+        });
+        let mut s = stack();
+        let mut app = App::new(40001, addr);
+        app.connect(&mut s);
+        app.send(&mut s, ACK | PSH | FIN, &[], b"abc");
+        let got = until(&mut s, |g| g.iter().any(|p| tcp_of(p).flags & FIN != 0));
+        let data: Vec<u8> = got.iter().flat_map(|p| tcp_of(p).data).collect();
+        assert_eq!(data, b"abcabcabc");
+        srv.join().unwrap();
+    }
+
+    #[test]
+    fn download_follows_the_window_and_arrives_whole() {
+        const SIZE: usize = 3 << 20;
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = server.local_addr().unwrap();
+        let body: Vec<u8> = (0..SIZE).map(|i| (i * 7 % 251) as u8).collect();
+        let expect = body.clone();
+        let srv = std::thread::spawn(move || {
+            let (mut c, _) = server.accept().unwrap();
+            c.write_all(&body).unwrap();
+        });
+        let mut s = stack();
+        let mut app = App::new(40002, addr);
+        app.wnd = 512; // × 128 (scale 7) = 64 KB
+        app.connect(&mut s);
+
+        let mut data = Vec::new();
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            assert!(Instant::now() < end, "stalled at {}", data.len());
+            let mut fin = false;
+            let mut acked_upto = app.ack;
+            for p in turn(&mut s, 20) {
+                let g = tcp_of(&p);
+                assert!(g.data.len() <= 1460);
+                if !g.data.is_empty() {
+                    assert_eq!(g.seq, acked_upto, "in order, no gaps");
+                    // Never more in flight than the window allows.
+                    let in_flight = g.seq.wrapping_add(g.data.len() as u32).wrapping_sub(app.ack);
+                    assert!(in_flight <= 512 * 128, "in flight {in_flight}");
+                    data.extend_from_slice(&g.data);
+                    acked_upto = g.seq.wrapping_add(g.data.len() as u32);
+                }
+                if g.flags & FIN != 0 {
+                    acked_upto = acked_upto.wrapping_add(1);
+                    fin = true;
+                }
+            }
+            if acked_upto != app.ack {
+                app.ack = acked_upto;
+                app.send(&mut s, ACK, &[], &[]);
+            }
+            if fin {
+                break;
+            }
+        }
+        assert_eq!(data.len(), SIZE);
+        assert!(data == expect);
+        srv.join().unwrap();
+    }
+
+    #[test]
+    fn upload_is_flow_controlled_and_reordered_segments_are_refused() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = server.local_addr().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let srv = std::thread::spawn(move || {
+            let (mut c, _) = server.accept().unwrap();
+            rx.recv().unwrap(); // read nothing until told: our buffer fills up
+            let mut all = Vec::new();
+            c.read_to_end(&mut all).unwrap();
+            all
+        });
+        let mut s = stack();
+        let mut app = App::new(40003, addr);
+        app.connect(&mut s);
+
+        // A segment from the future is not taken; the ACK repeats what is expected.
+        let start = app.seq;
+        app.seq = start.wrapping_add(1000);
+        app.send(&mut s, ACK, &[], &[1; 100]);
+        let dup = tcp_of(&turn(&mut s, 0)[0]);
+        assert_eq!(dup.ack, start);
+        app.seq = start;
+
+        // Push until the window we advertise closes; the stack never takes more than its room.
+        let chunk = vec![9u8; 1400];
+        let mut sent = 0usize;
+        let mut last_wnd = 0;
+        for _ in 0..4000 {
+            app.send(&mut s, ACK, &[], &chunk);
+            let acks = turn(&mut s, 0);
+            let Some(a) = acks.last() else { continue };
+            let g = tcp_of(a);
+            last_wnd = g.wnd;
+            app.seq = g.ack; // what was not taken is "lost": send it again
+            sent = g.ack.wrapping_sub(start) as usize;
+            if g.wnd == 0 {
+                break;
+            }
+        }
+        assert_eq!(last_wnd, 0, "window closes");
+        assert!(sent >= UP_BUF, "sent {sent}");
+
+        tx.send(()).unwrap();
+        // The server drains; a window update follows, the rest goes and FIN closes.
+        let wnd_open = until(&mut s, |g| g.iter().any(|p| tcp_of(p).wnd > 0));
+        assert!(!wnd_open.is_empty());
+        app.send(&mut s, ACK | FIN, &[], &[]);
+        until(&mut s, |_| s_has_shut(&srv));
+        let all = srv.join().unwrap();
+        assert_eq!(all.len(), sent);
+        assert!(all.iter().all(|&b| b == 9));
+    }
+
+    fn s_has_shut<T>(h: &std::thread::JoinHandle<T>) -> bool {
+        h.is_finished()
+    }
+
+    #[test]
+    fn refused_port_is_an_rst_and_the_app_reset_aborts_upstream() {
+        let closed = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = closed.local_addr().unwrap();
+        drop(closed);
+        let mut s = stack();
+        let mut app = App::new(40004, addr);
+        app.send(&mut s, SYN, &[], &[]);
+        let r = tcp_of(&until(&mut s, |g| !g.is_empty())[0]);
+        assert_eq!(r.flags, RST | ACK);
+        assert_eq!(r.ack, 1001);
+        assert_eq!(s.sessions().0, 0);
+
+        // RST from the app: the server sees a reset, not a clean close.
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = server.local_addr().unwrap();
+        let mut app = App::new(40005, addr);
+        app.connect(&mut s);
+        let (mut c, _) = server.accept().unwrap();
+        app.send(&mut s, RST | ACK, &[], &[]);
+        assert_eq!(s.sessions().0, 0);
+        let mut b = [0u8; 1];
+        let e = c.read(&mut b).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::ConnectionReset);
+    }
+
+    #[test]
+    fn cut_all_resets_the_app_at_its_next_sequence() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut s = stack();
+        let mut app = App::new(40006, server.local_addr().unwrap());
+        app.connect(&mut s);
+        s.cut_all();
+        let r = tcp_of(&turn(&mut s, 0)[0]);
+        assert_eq!(r.flags, RST | ACK);
+        assert_eq!(r.seq, app.ack);
+        assert_eq!(s.sessions(), (0, 0, 0));
+        // Its late packets get an RST, its FIN an ACK.
+        app.send(&mut s, ACK | FIN, &[], &[]);
+        assert_eq!(tcp_of(&turn(&mut s, 0)[0]).flags, ACK);
+    }
+
+    fn udp_packet(from: SocketAddr, to: SocketAddr, data: &[u8]) -> Vec<u8> {
+        let mut o = Out::default();
+        o.udp(from, to, data);
+        o.packets.remove(0)
+    }
+
+    #[test]
+    fn udp_round_trip() {
+        let echo = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let to = echo.local_addr().unwrap();
+        let srv = std::thread::spawn(move || {
+            let mut b = [0u8; 100];
+            let (n, from) = echo.recv_from(&mut b).unwrap();
+            echo.send_to(&b[..n].repeat(2), from).unwrap();
+        });
+        let mut s = stack();
+        let me = SocketAddr::new(APP.parse().unwrap(), 5353);
+        s.send(udp_packet(me, to, b"ping"));
+        let got = until(&mut s, |g| !g.is_empty());
+        let p = &got[0];
+        let info = PacketInfo::parse(p).unwrap();
+        let mut copy = p.clone();
+        crate::packet::fix_transport_checksum(&mut copy, &info);
+        assert_eq!(&copy, p);
+        assert_eq!(addrs(p, &info), (to.ip(), me.ip()));
+        assert_eq!(u16_at(p, 20), to.port());
+        assert_eq!(u16_at(p, 22), 5353);
+        assert_eq!(&p[28..], b"pingping");
+        srv.join().unwrap();
+    }
+
+    fn dns_query(qtype: u16) -> Vec<u8> {
+        let mut q = vec![0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0];
+        q.extend_from_slice(b"\x07example\x03com\x00");
+        q.extend_from_slice(&qtype.to_be_bytes());
+        q.extend_from_slice(&[0, 1]);
+        q
+    }
+
+    #[test]
+    fn aaaa_is_answered_empty_without_ipv6_and_v6_is_dropped() {
+        let mut s = stack();
+        let me = SocketAddr::new(APP.parse().unwrap(), 5000);
+        let dns: SocketAddr = "127.0.0.1:53".parse().unwrap();
+        s.send(udp_packet(me, dns, &dns_query(28)));
+        let got = turn(&mut s, 0);
+        assert_eq!(got.len(), 1);
+        let r = &got[0][28..];
+        assert_eq!(&r[..4], &[0x12, 0x34, 0x81, 0x80]);
+        assert_eq!(&r[4..12], &[0, 1, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(s.sessions().1, 0, "answered here, nothing sent");
+
+        let v6: SocketAddr = "[2001:db8::1]:443".parse().unwrap();
+        let me6: SocketAddr = "[fd00:111:222::1]:5000".parse().unwrap();
+        s.send(udp_packet(me6, v6, b"x"));
+        assert_eq!(s.sessions(), (0, 0, 0));
+        // With IPv6 upstream but IPv4 only, DNS to an IPv6 server still goes (AAAA empty).
+        s.configure(true, true);
+        s.send(udp_packet(me6, "[2001:db8::53]:53".parse().unwrap(), &dns_query(28)));
+        assert_eq!(turn(&mut s, 0).len(), 1);
+    }
+
+    #[test]
+    fn ping_through_an_icmp_socket() {
+        // Needs net.ipv4.ping_group_range to include us (Android does; many desktops do).
+        let probe = unsafe { libc::socket(libc::AF_INET, libc::SOCK_DGRAM, libc::IPPROTO_ICMP) };
+        if probe < 0 {
+            eprintln!("skipped: no unprivileged ICMP sockets here");
+            return;
+        }
+        unsafe { libc::close(probe) };
+        let mut s = stack();
+        let me: IpAddr = APP.parse().unwrap();
+        let to: IpAddr = "127.0.0.1".parse().unwrap();
+        let mut o = Out::default();
+        o.ip(me, to, PROTO_ICMP, 12, |v| v.extend_from_slice(&[8, 0, 0, 0, 0xAB, 0xCD, 0, 1, 1, 2, 3, 4]));
+        s.send(o.packets.remove(0));
+        let got = until(&mut s, |g| !g.is_empty());
+        let p = &got[0];
+        assert_eq!(fold(sum16(&p[20..])), 0, "ICMP checksum");
+        assert_eq!(&p[20..22], &[0, 0]);
+        assert_eq!(&p[24..], &[0xAB, 0xCD, 0, 1, 1, 2, 3, 4]);
+        assert_eq!(&p[12..16], &[127, 0, 0, 1]);
+    }
+}

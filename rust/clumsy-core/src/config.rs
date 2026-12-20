@@ -57,6 +57,8 @@ pub struct Config {
     pub bandwidth_kbps: i32,
     pub bandwidth_up_kbps: i32,
     pub filter: String,
+    /// IPv6 is dropped (and DNS AAAA answered empty) even when the network has it.
+    pub ipv4_only: bool,
 }
 
 impl Default for Config {
@@ -78,6 +80,7 @@ impl Default for Config {
             bandwidth_kbps: 10,
             bandwidth_up_kbps: 10,
             filter: String::new(),
+            ipv4_only: false,
         }
     }
 }

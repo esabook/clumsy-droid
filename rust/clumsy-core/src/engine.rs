@@ -7,15 +7,16 @@
 //! Control (config, pause, seed, stop) arrives through a mutex the loop checks only when the
 //! eventfd says something changed; stats go out the same way, at most every 100 ms.
 //!
-//! Where packets go after the outbound pipeline is [`Network`]: the TCP/UDP termination that
-//! ConnectionHandler.kt does today. That part is not ported; tests use a reflector.
+//! Where packets go after the outbound pipeline is [`Network`]: for the app, [`crate::net::Stack`]
+//! (the TCP/UDP termination of ConnectionHandler.kt); tests also use a reflector. Its sockets
+//! join the same `poll`.
 
 use crate::config::{Config, FUNC_COUNT};
 use crate::filter::{self, Filter};
 use crate::hosts::Hosts;
 use crate::pipeline::{PipeStats, Pipeline};
 use crate::Direction;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
@@ -28,10 +29,20 @@ pub trait Network: Send + 'static {
     fn send(&mut self, packet: Vec<u8>);
     /// Moves packets for the app into `out`. Called every turn of the loop.
     fn recv(&mut self, out: &mut Vec<Vec<u8>>);
-    /// File descriptors whose readiness should wake the loop (its sockets).
-    fn fds(&self) -> Vec<RawFd> {
-        Vec::new()
-    }
+    /// Appends the descriptors (its sockets) and events that should wake the loop.
+    fn poll_fds(&mut self, _fds: &mut Vec<libc::pollfd>) {}
+    /// After `poll`: the entries `poll_fds` appended, in the same order, with `revents`.
+    fn ready(&mut self, _fds: &[libc::pollfd]) {}
+    /// Whether the network under the tunnel has IPv6, and whether the user wants IPv4 only.
+    fn configure(&mut self, _ipv6_upstream: bool, _ipv4_only: bool) {}
+    /// Resets every connection, as when the device changes network.
+    fn cut_all(&mut self) {}
+}
+
+/// `VpnService.protect`, from Kotlin: keeps a socket of ours out of the tunnel.
+#[uniffi::export(with_foreign)]
+pub trait SocketProtector: Send + Sync {
+    fn protect(&self, fd: i32) -> bool;
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Error)]
@@ -99,6 +110,8 @@ struct Control {
     paused: Option<bool>,
     seed: Option<i64>,
     clear_hosts: bool,
+    ipv6_upstream: Option<bool>,
+    cut_all: bool,
     stop: bool,
 }
 
@@ -178,6 +191,28 @@ impl Engine {
         self.shared.change(|c| c.clear_hosts = true);
     }
 
+    /// Whether the network under the tunnel has IPv6 (see ClumsyVpnService.underlyingHasIpv6).
+    pub fn set_ipv6_upstream(&self, has: bool) {
+        self.shared.change(|c| c.ipv6_upstream = Some(has));
+    }
+
+    /// Resets every open connection: TCP clients get an RST, UDP flows a new source port.
+    pub fn cut_all(&self) {
+        self.shared.change(|c| c.cut_all = true);
+    }
+
+    /// Takes the TUN fd (`ParcelFileDescriptor.detachFd()`; closed by [`Engine::stop`]) and runs
+    /// the tunnel with the TCP/UDP termination on its own thread.
+    pub fn start(&self, tun_fd: i32, protector: Arc<dyn SocketProtector>, seed: i64) -> Result<(), EngineError> {
+        if tun_fd < 0 {
+            return Err(EngineError::Io { message: format!("bad fd {tun_fd}") });
+        }
+        // SAFETY: Kotlin detached the fd and hands its ownership over.
+        let tun = unsafe { OwnedFd::from_raw_fd(tun_fd) };
+        let stack = crate::net::Stack::new(Box::new(move |fd| protector.protect(fd)));
+        self.start_with(tun, stack, seed)
+    }
+
     /// The latest stats; at most 100 ms old while running.
     pub fn snapshot(&self) -> Snapshot {
         lock(&self.shared.snapshot).clone()
@@ -244,6 +279,7 @@ struct Loop<N> {
     inbound: Pipeline,
     clock: Instant,
     tun_write_errors: u64,
+    ipv6_upstream: bool,
 }
 
 impl<N: Network> Loop<N> {
@@ -261,6 +297,7 @@ impl<N: Network> Loop<N> {
             inbound: Pipeline::new(Direction::Inbound, seed),
             clock: Instant::now(),
             tun_write_errors: 0,
+            ipv6_upstream: false,
         };
         l.set_config(config);
         l
@@ -274,6 +311,7 @@ impl<N: Network> Loop<N> {
         // Parsed once per change, not per packet. A bad filter means everything is in scope,
         // as in Impairer.inScope.
         self.filter = Filter::parse(&config.filter).ok();
+        self.net.configure(self.ipv6_upstream, config.ipv4_only);
         self.config = config;
         self.effective = if self.paused { self.config.all_off() } else { self.config.clone() };
     }
@@ -297,6 +335,13 @@ impl<N: Network> Loop<N> {
         }
         if c.clear_hosts {
             self.hosts.clear();
+        }
+        if let Some(v6) = c.ipv6_upstream {
+            self.ipv6_upstream = v6;
+            self.net.configure(v6, self.config.ipv4_only);
+        }
+        if c.cut_all {
+            self.net.cut_all();
         }
         !c.stop
     }
@@ -356,6 +401,7 @@ impl<N: Network> Loop<N> {
         let mut buf = vec![0u8; 65536];
         let mut inbox: Vec<Vec<u8>> = Vec::new();
         let mut last_stats = 0;
+        let mut fds: Vec<libc::pollfd> = Vec::new();
         let tun_fd = self.tun.as_raw_fd();
         let wake_fd = self.shared.wake.as_raw_fd();
         loop {
@@ -399,13 +445,14 @@ impl<N: Network> Loop<N> {
                 .flatten()
                 .min();
             let timeout = due.map_or(IDLE_MS, |d| d.saturating_sub(self.now()).min(IDLE_MS));
-            let mut fds: Vec<libc::pollfd> = [tun_fd, wake_fd]
-                .into_iter()
-                .chain(self.net.fds())
-                .map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 })
-                .collect();
+            fds.clear();
+            fds.extend([tun_fd, wake_fd].map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 }));
+            self.net.poll_fds(&mut fds);
             // SAFETY: fds is a valid array of pollfd for the duration of the call.
-            unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout as i32) };
+            let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout as i32) };
+            if n > 0 {
+                self.net.ready(&fds[2..]);
+            }
             if fds[1].revents & libc::POLLIN != 0 {
                 let mut v: u64 = 0;
                 // SAFETY: reading 8 bytes into a u64 from our eventfd.
@@ -532,6 +579,66 @@ mod tests {
         assert_eq!(s.hits[Func::Drop as usize], 1);
         e.stop();
         assert!(!e.snapshot().running);
+    }
+
+    /// The whole path with the real termination: a hand-written TCP client on the TUN side,
+    /// lag both ways, a real server on 127.0.0.1 sending 2 MB.
+    #[test]
+    fn tcp_download_through_the_engine_with_lag() {
+        use crate::net::{Out, Stack, ACK, FIN, SYN};
+        use std::io::Write;
+        use std::net::{SocketAddr, TcpListener};
+        const SIZE: usize = 2 << 20;
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let to = server.local_addr().unwrap();
+        let srv = std::thread::spawn(move || {
+            let (mut c, _) = server.accept().unwrap();
+            c.write_all(&vec![7u8; SIZE]).unwrap();
+        });
+        let (app, tun) = tun_pair();
+        let e = Engine::new(Config { lag_ms: 20, ..Config::default() }.on(Func::Lag)).unwrap();
+        e.start_with(tun, Stack::new(Box::new(|_| true)), 1).unwrap();
+
+        let me: SocketAddr = "10.111.222.1:40100".parse().unwrap();
+        let seg = |seq: u32, ack: u32, flags: u8, opts: &[u8]| {
+            let mut o = Out::default();
+            o.tcp(me, to, seq, ack, flags, 1024, opts, &[]); // window 1024 << 7 = 128 KB
+            o.packets.remove(0)
+        };
+        let t0 = Instant::now();
+        send(&app, &seg(1, 0, SYN, &[2, 4, 0x05, 0xB4, 1, 3, 3, 7]));
+        let synack = recv_all(&app, Duration::from_millis(500), t0);
+        let p = &synack[0].1;
+        assert_eq!(p[33] & (SYN | ACK), SYN | ACK);
+        assert!(synack[0].0 >= 40, "SYN and SYN-ACK both lagged: {} ms", synack[0].0);
+        let mut ack = u32::from_be_bytes(p[24..28].try_into().unwrap()).wrapping_add(1);
+        send(&app, &seg(2, ack, ACK, &[]));
+
+        let mut got = 0usize;
+        let end = Instant::now() + Duration::from_secs(20);
+        'outer: while Instant::now() < end {
+            for (_, p) in recv_all(&app, Duration::from_millis(30), t0) {
+                let seq = u32::from_be_bytes(p[24..28].try_into().unwrap());
+                let data = p.len() - 20 - (p[32] >> 4) as usize * 4;
+                if data > 0 {
+                    assert_eq!(seq, ack, "in order");
+                    got += data;
+                    ack = ack.wrapping_add(data as u32);
+                }
+                if p[33] & FIN != 0 {
+                    ack = ack.wrapping_add(1);
+                    send(&app, &seg(2, ack, ACK | FIN, &[]));
+                    break 'outer;
+                }
+            }
+            send(&app, &seg(2, ack, ACK, &[]));
+        }
+        assert_eq!(got, SIZE);
+        srv.join().unwrap();
+        std::thread::sleep(Duration::from_millis(150));
+        let s = e.snapshot();
+        assert!(s.inbound.sent as usize >= SIZE / 1460);
+        e.stop();
     }
 
     #[test]

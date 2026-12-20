@@ -2,8 +2,9 @@
 //!
 //! - [`filter`], [`hosts`], [`packet`]: ports of Filter.kt and Packets.kt
 //! - [`pipeline`]: Pipeline.kt as a clock-driven state machine (no threads, no locks)
-//! - [`engine`]: one thread that owns the TUN fd and both pipelines; Kotlin only hands over
-//!   the fd and then talks to it a few times a second (config, pause, stats)
+//! - [`net`]: the TCP/UDP/ping termination (ConnectionHandler.kt and the NIO service)
+//! - [`engine`]: one thread that owns the TUN fd, both pipelines and the sockets; Kotlin only
+//!   hands over the fd and then talks to it a few times a second (config, pause, stats)
 //!
 //! What crosses JNI is in this file and [`engine::Engine`]; nothing per packet does.
 
@@ -11,6 +12,7 @@ pub mod config;
 pub mod engine;
 pub mod filter;
 pub mod hosts;
+pub mod net;
 pub mod packet;
 pub mod pipeline;
 pub mod random;
