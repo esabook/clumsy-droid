@@ -117,6 +117,20 @@ After the fix, where it goes (simpleperf, share of the app's CPU):
   per packet), some code still in the interpreter.
 - **Compiled app and framework code ~19%**.
 
-A Rust engine pays the TUN and socket syscalls too. It would remove the futex hand-offs and
+### The Rust engine on the same phone (2026-12-20)
+
+Same method (release build with R8, AOT; VPN for `com.android.shell`; 200 MB over the LAN;
+three runs each; every body checked by hash). CPU of all the app's threads, keyed by thread id:
+the engine thread is renamed `Thread-N` by JNA each time it calls `protect()`.
+
+| | CPU per MB (app) | of which engine thread | Kotlin path |
+|---|---|---|---|
+| No impairment | 41–44 ms | 40–42 ms | 201 ms |
+| Lag 20 ms | 49–59 ms | 47–57 ms | 220 ms |
+
+About 4–5× less CPU per MB than the Kotlin path; the bridge thread costs ~1.3 ms/MB (polling
+every 50 ms). Throughput 5–6 MB/s, which is the Wi-Fi here.
+
+Before the port, the estimate was: a Rust engine pays the TUN and socket syscalls too. It would remove the futex hand-offs and
 most of the ART share: an estimated ~2× less CPU per MB, not 10×, and only once the TCP/UDP
 termination is ported.
