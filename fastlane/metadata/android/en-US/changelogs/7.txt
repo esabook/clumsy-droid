@@ -1,0 +1,5 @@
+• Downloads no longer stall under drop, duplicate or out-of-order: TCP to the app follows its window and retransmits
+• Half-close: a server's answer after the app's FIN still arrives; no RST to late packets of a finished connection
+• Idle connections are closed (one socket per DNS query was kept until Stop)
+• New About & help page behind the help key: docs, updates, source, report a problem, licenses
+• Usage data is now called the Improvement program

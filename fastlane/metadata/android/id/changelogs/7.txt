@@ -1,0 +1,5 @@
+• Download tidak lagi macet saat drop, duplicate atau out-of-order: TCP ke aplikasi mengikuti window-nya dan me-retransmit
+• Half-close: jawaban server setelah FIN aplikasi tetap sampai; tidak ada RST ke paket telat dari koneksi yang sudah selesai
+• Koneksi yang diam ditutup (satu socket per query DNS tadinya dibiarkan sampai Stop)
+• Halaman About & help baru dari tombol bantuan: dokumen, update, source, lapor masalah, lisensi
+• Data pemakaian sekarang bernama Improvement program
