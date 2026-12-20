@@ -14,13 +14,15 @@
 use crate::config::{Config, FUNC_COUNT};
 use crate::filter::{self, Filter};
 use crate::hosts::Hosts;
-use crate::pipeline::{PipeStats, Pipeline};
+use crate::pipeline::{PipeStats, Pipeline, HIST};
 use crate::Direction;
+use std::fs::{File, OpenOptions};
+use std::io::{BufWriter, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
-use std::time::Instant;
+use std::time::{Duration, Instant, SystemTime};
 
 /// The network side of the tunnel: takes the app's packets after impairment and hands back
 /// the replies.
@@ -33,6 +35,10 @@ pub trait Network: Send + 'static {
     fn poll_fds(&mut self, _fds: &mut Vec<libc::pollfd>) {}
     /// After `poll`: the entries `poll_fds` appended, in the same order, with `revents`.
     fn ready(&mut self, _fds: &[libc::pollfd]) {}
+    /// How soon it needs `recv` called again for its own timers, if at all.
+    fn wake_in_ms(&self) -> Option<u64> {
+        None
+    }
     /// Whether the network under the tunnel has IPv6, and whether the user wants IPv4 only.
     fn configure(&mut self, _ipv6_upstream: bool, _ipv4_only: bool) {}
     /// Resets every connection, as when the device changes network.
@@ -47,14 +53,14 @@ pub trait SocketProtector: Send + Sync {
 
 #[derive(Debug, Clone, PartialEq, uniffi::Error)]
 pub enum EngineError {
-    Io { message: String },
+    Io { reason: String },
     AlreadyRunning,
 }
 
 impl std::fmt::Display for EngineError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            EngineError::Io { message } => write!(f, "I/O error: {message}"),
+            EngineError::Io { reason } => write!(f, "I/O error: {reason}"),
             EngineError::AlreadyRunning => f.write_str("engine already running"),
         }
     }
@@ -63,7 +69,7 @@ impl std::fmt::Display for EngineError {
 impl std::error::Error for EngineError {}
 
 fn last_os_error() -> EngineError {
-    EngineError::Io { message: std::io::Error::last_os_error().to_string() }
+    EngineError::Io { reason: std::io::Error::last_os_error().to_string() }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
@@ -91,6 +97,46 @@ impl From<&PipeStats> for DirStats {
     }
 }
 
+/// What one direction did since the last [`Engine::take_counts`]: Report.add's counters.
+#[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
+pub struct DirCounts {
+    pub offered: u64,
+    pub offered_bytes: u64,
+    pub sent: u64,
+    pub sent_bytes: u64,
+    pub dropped: u64,
+    pub delay_ms_sum: u64,
+    /// Largest delay in the interval, not since Start.
+    pub delay_ms_max: u64,
+    /// Packets sent per delay bucket (Report.bucketOf), [`HIST`] of them.
+    pub hist: Vec<u64>,
+}
+
+impl DirCounts {
+    fn add(&mut self, now: &PipeStats, before: &PipeStats) {
+        self.offered += now.offered - before.offered;
+        self.offered_bytes += now.offered_bytes - before.offered_bytes;
+        self.sent += now.sent - before.sent;
+        self.sent_bytes += now.sent_bytes - before.sent_bytes;
+        self.dropped += now.dropped - before.dropped;
+        self.delay_ms_sum += now.delay_ms_total - before.delay_ms_total;
+        self.delay_ms_max = self.delay_ms_max.max(now.delay_ms_window_max);
+        self.hist.resize(HIST, 0);
+        for (h, (a, b)) in self.hist.iter_mut().zip(now.hist.iter().zip(&before.hist)) {
+            *h += a - b;
+        }
+    }
+}
+
+/// Counts since the last [`Engine::take_counts`], for the report and the hit counters.
+#[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
+pub struct Counts {
+    pub inbound: DirCounts,
+    pub outbound: DirCounts,
+    /// Packets each function acted on, in `Func` order, both directions together.
+    pub hits: Vec<u64>,
+}
+
 /// Everything the UI shows, in one call.
 #[derive(Debug, Clone, Default, PartialEq, uniffi::Record)]
 pub struct Snapshot {
@@ -102,6 +148,12 @@ pub struct Snapshot {
     pub queued: u64,
     pub recent_hosts: Vec<String>,
     pub tun_write_errors: u64,
+    /// The .pcap being written, if any, and how much is in it (header included).
+    pub capture_path: Option<String>,
+    pub capture_packets: u64,
+    pub capture_bytes: u64,
+    /// Recordings ended by the loop itself: the size limit, or a write that failed.
+    pub capture_ended: u64,
 }
 
 #[derive(Default)]
@@ -112,7 +164,11 @@ struct Control {
     clear_hosts: bool,
     ipv6_upstream: Option<bool>,
     cut_all: bool,
+    /// Some(Some(path)): record to that file (appending); Some(None): stop recording.
+    capture: Option<Option<String>>,
     stop: bool,
+    /// Bumped by every change; kept when the loop takes the rest.
+    version: u64,
 }
 
 struct Shared {
@@ -120,6 +176,10 @@ struct Shared {
     dirty: AtomicBool,
     wake: OwnedFd,
     snapshot: Mutex<Snapshot>,
+    counts: Mutex<Counts>,
+    /// The last `Control::version` the loop has applied.
+    applied: Mutex<u64>,
+    applied_cv: Condvar,
 }
 
 /// A poisoned mutex only means another thread panicked holding it; the data is still usable.
@@ -135,9 +195,22 @@ impl Shared {
         unsafe { libc::write(self.wake.as_raw_fd(), (&one as *const u64).cast(), 8) };
     }
 
-    fn change(&self, f: impl FnOnce(&mut Control)) {
-        f(&mut lock(&self.control));
+    /// Queues a change for the loop; returns its generation, for [`Shared::wait_applied`].
+    fn change(&self, f: impl FnOnce(&mut Control)) -> u64 {
+        let version = {
+            let mut c = lock(&self.control);
+            f(&mut c);
+            c.version += 1;
+            c.version
+        };
         self.signal();
+        version
+    }
+
+    /// Waits (at most `limit`) until the loop has applied change `version`.
+    fn wait_applied(&self, version: u64, limit: Duration) {
+        let applied = lock(&self.applied);
+        let _ = self.applied_cv.wait_timeout_while(applied, limit, |a| *a < version);
     }
 }
 
@@ -164,6 +237,9 @@ impl Engine {
                 // SAFETY: fd is a fresh, valid descriptor nobody else owns.
                 wake: unsafe { OwnedFd::from_raw_fd(fd) },
                 snapshot: Mutex::new(Snapshot::default()),
+                counts: Mutex::new(Counts::default()),
+                applied: Mutex::new(0),
+                applied_cv: Condvar::new(),
             }),
             initial: Mutex::new(config.sanitized()),
             thread: Mutex::new(None),
@@ -191,6 +267,25 @@ impl Engine {
         self.shared.change(|c| c.clear_hosts = true);
     }
 
+    /// Records every packet where the app meets the tunnel to `path` (.pcap, appended to; the
+    /// header is written when the file is empty). Before [`Engine::start`] it waits for it.
+    pub fn capture_start(&self, path: String) {
+        self.shared.change(|c| c.capture = Some(Some(path)));
+    }
+
+    /// Stops recording; when the loop runs, returns once the file is flushed and closed.
+    pub fn capture_stop(&self) {
+        let version = self.shared.change(|c| c.capture = Some(None));
+        if self.is_running() {
+            self.shared.wait_applied(version, Duration::from_secs(2));
+        }
+    }
+
+    /// Counts since the last call (Report wants them per second), and starts over.
+    pub fn take_counts(&self) -> Counts {
+        std::mem::take(&mut *lock(&self.shared.counts))
+    }
+
     /// Whether the network under the tunnel has IPv6 (see ClumsyVpnService.underlyingHasIpv6).
     pub fn set_ipv6_upstream(&self, has: bool) {
         self.shared.change(|c| c.ipv6_upstream = Some(has));
@@ -205,7 +300,7 @@ impl Engine {
     /// the tunnel with the TCP/UDP termination on its own thread.
     pub fn start(&self, tun_fd: i32, protector: Arc<dyn SocketProtector>, seed: i64) -> Result<(), EngineError> {
         if tun_fd < 0 {
-            return Err(EngineError::Io { message: format!("bad fd {tun_fd}") });
+            return Err(EngineError::Io { reason: format!("bad fd {tun_fd}") });
         }
         // SAFETY: Kotlin detached the fd and hands its ownership over.
         let tun = unsafe { OwnedFd::from_raw_fd(tun_fd) };
@@ -248,12 +343,13 @@ impl Engine {
             return Err(last_os_error());
         }
         lock(&self.shared.control).stop = false;
+        *lock(&self.shared.applied) = 0;
         let shared = self.shared.clone();
         let config = lock(&self.initial).clone();
         let t = std::thread::Builder::new()
             .name("clumsy-rs".into())
             .spawn(move || Loop::new(shared, tun, net, config, seed).run())
-            .map_err(|e| EngineError::Io { message: e.to_string() })?;
+            .map_err(|e| EngineError::Io { reason: e.to_string() })?;
         *slot = Some(t);
         Ok(())
     }
@@ -280,6 +376,61 @@ struct Loop<N> {
     clock: Instant,
     tun_write_errors: u64,
     ipv6_upstream: bool,
+    /// Stats as of the last publish, to count what happened since.
+    published: [PipeStats; 2],
+    recorder: Option<Recorder>,
+    capture_ended: u64,
+}
+
+/// pcap of the packets where the app meets the tunnel: outgoing as the app sent them, incoming
+/// as it received them. Same file as Capture.kt wrote: little endian, µs, LINKTYPE_RAW.
+struct Recorder {
+    path: String,
+    out: BufWriter<File>,
+    packets: u64,
+    bytes: u64,
+}
+
+const CAPTURE_MAX_BYTES: u64 = 100 << 20;
+const SNAPLEN: usize = 65535;
+
+impl Recorder {
+    fn open(path: String) -> std::io::Result<Self> {
+        let f = OpenOptions::new().create(true).append(true).open(&path)?;
+        let len = f.metadata()?.len();
+        let mut out = BufWriter::with_capacity(256 * 1024, f);
+        if len == 0 {
+            let mut h = Vec::with_capacity(24);
+            h.extend_from_slice(&0xa1b2c3d4u32.to_le_bytes());
+            h.extend_from_slice(&2u16.to_le_bytes());
+            h.extend_from_slice(&4u16.to_le_bytes());
+            h.extend_from_slice(&[0; 8]);
+            h.extend_from_slice(&(SNAPLEN as u32).to_le_bytes());
+            h.extend_from_slice(&101u32.to_le_bytes());
+            out.write_all(&h)?;
+        }
+        Ok(Recorder { path, out, packets: 0, bytes: len.max(24) })
+    }
+
+    /// False: full, or the write failed; the recording is over.
+    fn record(&mut self, p: &[u8]) -> bool {
+        if self.bytes >= CAPTURE_MAX_BYTES {
+            return false;
+        }
+        let t = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
+        let len = p.len().min(SNAPLEN);
+        let mut rec = [0u8; 16];
+        rec[0..4].copy_from_slice(&(t.as_secs() as u32).to_le_bytes());
+        rec[4..8].copy_from_slice(&t.subsec_micros().to_le_bytes());
+        rec[8..12].copy_from_slice(&(len as u32).to_le_bytes());
+        rec[12..16].copy_from_slice(&(p.len() as u32).to_le_bytes());
+        if self.out.write_all(&rec).and_then(|_| self.out.write_all(&p[..len])).is_err() {
+            return false;
+        }
+        self.packets += 1;
+        self.bytes += 16 + len as u64;
+        true
+    }
 }
 
 impl<N: Network> Loop<N> {
@@ -298,6 +449,9 @@ impl<N: Network> Loop<N> {
             clock: Instant::now(),
             tun_write_errors: 0,
             ipv6_upstream: false,
+            published: [PipeStats::default(), PipeStats::default()],
+            recorder: None,
+            capture_ended: 0,
         };
         l.set_config(config);
         l
@@ -321,7 +475,11 @@ impl<N: Network> Loop<N> {
         if !self.shared.dirty.swap(false, Ordering::AcqRel) {
             return true;
         }
-        let c = std::mem::take(&mut *lock(&self.shared.control));
+        let c = {
+            let mut guard = lock(&self.shared.control);
+            let version = guard.version;
+            std::mem::replace(&mut *guard, Control { version, ..Control::default() })
+        };
         if let Some(p) = c.paused {
             self.paused = p;
             let cfg = c.config.clone().unwrap_or_else(|| self.config.clone());
@@ -343,6 +501,19 @@ impl<N: Network> Loop<N> {
         if c.cut_all {
             self.net.cut_all();
         }
+        if let Some(capture) = c.capture {
+            if let Some(mut r) = self.recorder.take() {
+                let _ = r.out.flush();
+            }
+            // A file that cannot be opened ends the recording at once.
+            match capture.map(Recorder::open) {
+                Some(Ok(r)) => self.recorder = Some(r),
+                Some(Err(_)) => self.capture_ended += 1,
+                None => {}
+            }
+        }
+        *lock(&self.shared.applied) = c.version;
+        self.shared.applied_cv.notify_all();
         !c.stop
     }
 
@@ -370,7 +541,13 @@ impl<N: Network> Loop<N> {
             // SAFETY: reading into a buffer we own, at most its length.
             let n = unsafe { libc::read(self.tun.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
             if n > 0 {
-                self.submit(Direction::Outbound, now, buf[..n as usize].to_vec());
+                let p = &buf[..n as usize];
+                if let Some(r) = &mut self.recorder
+                    && !r.record(p)
+                {
+                    self.end_capture();
+                }
+                self.submit(Direction::Outbound, now, p.to_vec());
             } else if n == 0 {
                 return false;
             } else {
@@ -381,11 +558,32 @@ impl<N: Network> Loop<N> {
         true
     }
 
-    fn publish(&self, running: bool) {
+    /// The recording is over without being asked (full, or the disk failed).
+    fn end_capture(&mut self) {
+        if let Some(mut r) = self.recorder.take() {
+            let _ = r.out.flush();
+            self.capture_ended += 1;
+        }
+    }
+
+    fn publish(&mut self, running: bool) {
         let mut hits = vec![0u64; FUNC_COUNT];
         for (i, h) in hits.iter_mut().enumerate() {
             *h = self.outbound.stats.hits[i] + self.inbound.stats.hits[i];
         }
+        {
+            let mut c = lock(&self.shared.counts);
+            let [pin, pout] = &self.published;
+            c.inbound.add(&self.inbound.stats, pin);
+            c.outbound.add(&self.outbound.stats, pout);
+            c.hits.resize(FUNC_COUNT, 0);
+            for (i, h) in c.hits.iter_mut().enumerate() {
+                *h += self.inbound.stats.hits[i] - pin.hits[i] + self.outbound.stats.hits[i] - pout.hits[i];
+            }
+        }
+        self.inbound.stats.delay_ms_window_max = 0;
+        self.outbound.stats.delay_ms_window_max = 0;
+        self.published = [self.inbound.stats.clone(), self.outbound.stats.clone()];
         *lock(&self.shared.snapshot) = Snapshot {
             running,
             inbound: (&self.inbound.stats).into(),
@@ -394,6 +592,10 @@ impl<N: Network> Loop<N> {
             queued: (self.inbound.len() + self.outbound.len()) as u64,
             recent_hosts: self.hosts.recent(12),
             tun_write_errors: self.tun_write_errors,
+            capture_path: self.recorder.as_ref().map(|r| r.path.clone()),
+            capture_packets: self.recorder.as_ref().map_or(0, |r| r.packets),
+            capture_bytes: self.recorder.as_ref().map_or(0, |r| r.bytes),
+            capture_ended: self.capture_ended,
         };
     }
 
@@ -422,7 +624,15 @@ impl<N: Network> Loop<N> {
                 self.submit(Direction::Inbound, now, p);
             }
             let mut errors = 0;
+            let mut capture_over = false;
+            let recorder = &mut self.recorder;
             self.inbound.poll(now, &self.effective, |p| {
+                if let Some(r) = recorder.as_mut()
+                    && !capture_over
+                    && !r.record(&p)
+                {
+                    capture_over = true;
+                }
                 // SAFETY: writing a buffer we own to the TUN fd we own.
                 let n = unsafe { libc::write(tun_fd, p.as_ptr().cast(), p.len()) };
                 if n != p.len() as isize {
@@ -430,6 +640,9 @@ impl<N: Network> Loop<N> {
                 }
             });
             self.tun_write_errors += errors;
+            if capture_over {
+                self.end_capture();
+            }
 
             if !tun_ok {
                 break;
@@ -444,7 +657,10 @@ impl<N: Network> Loop<N> {
                 .into_iter()
                 .flatten()
                 .min();
-            let timeout = due.map_or(IDLE_MS, |d| d.saturating_sub(self.now()).min(IDLE_MS));
+            let mut timeout = due.map_or(IDLE_MS, |d| d.saturating_sub(self.now()).min(IDLE_MS));
+            if let Some(t) = self.net.wake_in_ms() {
+                timeout = timeout.min(t);
+            }
             fds.clear();
             fds.extend([tun_fd, wake_fd].map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 }));
             self.net.poll_fds(&mut fds);
@@ -459,7 +675,12 @@ impl<N: Network> Loop<N> {
                 unsafe { libc::read(wake_fd, (&mut v as *mut u64).cast(), 8) };
             }
         }
+        if let Some(mut r) = self.recorder.take() {
+            let _ = r.out.flush();
+        }
         self.publish(false);
+        *lock(&self.shared.applied) = u64::MAX; // nobody waits on a loop that has ended
+        self.shared.applied_cv.notify_all();
         // `self.tun` drops here: the TUN fd is closed.
     }
 }
@@ -639,6 +860,42 @@ mod tests {
         let s = e.snapshot();
         assert!(s.inbound.sent as usize >= SIZE / 1460);
         e.stop();
+    }
+
+    #[test]
+    fn capture_and_counts_for_the_report() {
+        let dir = std::env::temp_dir().join(format!("clumsy-cap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.pcap");
+        let _ = std::fs::remove_file(&path);
+        let (app, tun) = tun_pair();
+        let e = Engine::new(Config { lag_ms: 30, ..Config::default() }.on(Func::Lag)).unwrap();
+        e.capture_start(path.to_string_lossy().into_owned()); // before start: waits for it
+        e.start_with(tun, Reflect(Vec::new()), 1).unwrap();
+        let t0 = Instant::now();
+        for i in 1..=10 {
+            send(&app, &udp(i));
+        }
+        assert_eq!(recv_all(&app, Duration::from_millis(300), t0).len(), 10);
+        std::thread::sleep(Duration::from_millis(150));
+        let s = e.snapshot();
+        assert_eq!(s.capture_packets, 20, "10 out as sent, 10 in as received");
+        e.capture_stop();
+        let len = std::fs::metadata(&path).unwrap().len();
+        assert_eq!(len, 24 + 20 * (16 + udp(1).len() as u64), "flushed when capture_stop returns");
+        let head = std::fs::read(&path).unwrap();
+        assert_eq!(&head[..4], &0xa1b2c3d4u32.to_le_bytes());
+        assert_eq!(&head[20..24], &101u32.to_le_bytes());
+
+        let c = e.take_counts();
+        assert_eq!(c.outbound.offered, 10);
+        assert_eq!(c.inbound.sent, 10);
+        assert_eq!(c.outbound.hist.iter().sum::<u64>(), 10);
+        assert!(c.inbound.delay_ms_max >= 30 && c.inbound.delay_ms_sum >= 300);
+        assert_eq!(c.hits[Func::Lag as usize], 20);
+        assert_eq!(e.take_counts().inbound.sent, 0, "taken: starts over");
+        e.stop();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

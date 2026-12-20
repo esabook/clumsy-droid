@@ -33,7 +33,15 @@ struct Entry {
     born: u64,
 }
 
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+/// Buckets of the delay histogram, as Report.HIST.
+pub const HIST: usize = 64;
+
+/// Log-scale bucket of a delay, four per doubling: Report.bucketOf.
+pub fn bucket_of(ms: u64) -> usize {
+    if ms == 0 { 0 } else { (((ms as f64 + 1.0).ln() / 2f64.ln() * 4.0) as usize).min(HIST - 1) }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PipeStats {
     pub offered: u64,
     pub offered_bytes: u64,
@@ -42,7 +50,28 @@ pub struct PipeStats {
     pub dropped: u64,
     pub delay_ms_total: u64,
     pub delay_ms_max: u64,
+    /// Largest delay since the owner last reset it (the report wants one per interval).
+    pub delay_ms_window_max: u64,
+    /// Packets sent per delay bucket ([`bucket_of`]).
+    pub hist: Vec<u64>,
     pub hits: [u64; FUNC_COUNT],
+}
+
+impl Default for PipeStats {
+    fn default() -> Self {
+        PipeStats {
+            offered: 0,
+            offered_bytes: 0,
+            sent: 0,
+            sent_bytes: 0,
+            dropped: 0,
+            delay_ms_total: 0,
+            delay_ms_max: 0,
+            delay_ms_window_max: 0,
+            hist: vec![0; HIST],
+            hits: [0; FUNC_COUNT],
+        }
+    }
 }
 
 pub struct Pipeline {
@@ -156,6 +185,8 @@ impl Pipeline {
                 self.stats.sent_bytes += e.data.len() as u64;
                 self.stats.delay_ms_total += delay;
                 self.stats.delay_ms_max = self.stats.delay_ms_max.max(delay);
+                self.stats.delay_ms_window_max = self.stats.delay_ms_window_max.max(delay);
+                self.stats.hist[bucket_of(delay)] += 1;
                 sink(e.data);
             } else {
                 self.after_lag(now, e, cfg);

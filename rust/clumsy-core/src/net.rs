@@ -22,8 +22,11 @@
 //!   `InetAddress.isReachable` on a thread pool and answered after it returned.
 //! - UDP and ping sessions expire when idle; Kotlin kept them until the tunnel closed.
 //!
-//! No retransmission towards the app: the inbound pipeline never loses a TCP segment (a drop
-//! is delivered late, see pipeline.rs), and the loop writes to the TUN, which does not drop.
+//! Retransmission towards the app is needed even though the inbound pipeline never loses a
+//! TCP segment (a drop is delivered late, see pipeline.rs): with flow control, a lost ACK from
+//! the app (outbound drop) would otherwise leave both sides waiting for each other. So data is
+//! kept until acknowledged and resent on a timeout (RFC 6298) or three duplicate ACKs, and a
+//! closed window is probed. Kotlin needed none of this only because it ignored the window.
 
 use crate::engine::Network;
 use crate::packet::{u16_at, PacketInfo, PROTO_ICMP, PROTO_ICMPV6, PROTO_TCP, PROTO_UDP};
@@ -59,7 +62,15 @@ const DNS_IDLE_MS: u64 = 10_000;
 const PING_IDLE_MS: u64 = 10_000;
 /// A TCP session that is closing and hears nothing more is forgotten after this.
 const CLOSING_IDLE_MS: u64 = 120_000;
+/// Retransmission timeout bounds (RFC 6298; the floor is Linux's, not the RFC's 1 s).
+const MIN_RTO_MS: u64 = 200;
+const MAX_RTO_MS: u64 = 60_000;
+const INITIAL_RTO_MS: u64 = 1000;
 const MAINTAIN_EVERY_MS: u64 = 1000;
+/// How long a closed session's late segments are ignored rather than answered with an RST
+/// (TIME-WAIT). Lag and the late delivery of "dropped" segments keep them coming for a while,
+/// and an RST would throw away what the app has not read yet.
+const TIME_WAIT_MS: u64 = 60_000;
 
 /// (app side, remote side) of a TCP or UDP session.
 type Key = (SocketAddr, SocketAddr);
@@ -424,9 +435,126 @@ struct Tcp {
     fin_sent: bool,
     fin_acked: bool,
     last_seen: u64,
+    /// Data sent and not yet acknowledged, from `snd_una` (a FIN is not in it):
+    /// `sent[sent_at..]`.
+    sent: Vec<u8>,
+    sent_at: usize,
+    /// RFC 6298 round-trip estimate and timeout.
+    srtt: Option<f64>,
+    rttvar: f64,
+    rto: u64,
+    /// The one segment being timed (Karn): where it ends and when it left.
+    timed: Option<(u32, u64)>,
+    /// When to retransmit (or probe a closed window), if anything is outstanding.
+    rtx_at: Option<u64>,
+    dupacks: u32,
+    /// Sequence and acknowledgement numbers of the segment that last set the window
+    /// (SND.WL1/WL2): an older one, reordered or duplicated on purpose, must not shrink it.
+    wl1: u32,
+    wl2: u32,
 }
 
 impl Tcp {
+    fn unacked(&self) -> usize {
+        self.sent.len() - self.sent_at
+    }
+
+    /// The client's window is shut and nothing is in flight to bring a window update back.
+    fn needs_probe(&self) -> bool {
+        self.open && !self.up_eof && self.room() == 0 && self.in_flight() == 0
+    }
+
+    fn sample_rtt(&mut self, r: f64) {
+        match self.srtt {
+            None => {
+                self.srtt = Some(r);
+                self.rttvar = r / 2.0;
+            }
+            Some(srtt) => {
+                self.rttvar = 0.75 * self.rttvar + 0.25 * (srtt - r).abs();
+                self.srtt = Some(0.875 * srtt + 0.125 * r);
+            }
+        }
+        let rto = self.srtt.unwrap() + (4.0 * self.rttvar).max(1.0);
+        self.rto = (rto as u64).clamp(MIN_RTO_MS, MAX_RTO_MS);
+    }
+
+    /// An ACK from the client. Returns true when three duplicates call for a fast retransmit.
+    fn on_ack(&mut self, seq: u32, ack: u32, wnd: u16, has_data: bool, now: u64) -> bool {
+        let wnd = (wnd as u32) << self.client_ws.unwrap_or(0);
+        let mut fast = false;
+        if seq_lt(self.snd_una, ack) && !seq_lt(self.snd_nxt, ack) {
+            let acked = ack.wrapping_sub(self.snd_una) as usize;
+            self.sent_at += acked.min(self.unacked());
+            if self.sent_at == self.sent.len() {
+                self.sent.clear();
+                self.sent_at = 0;
+            } else if self.sent_at >= 1 << 20 {
+                self.sent.drain(..self.sent_at);
+                self.sent_at = 0;
+            }
+            self.snd_una = ack;
+            if let Some((end, at)) = self.timed
+                && !seq_lt(ack, end)
+            {
+                self.sample_rtt(now.saturating_sub(at) as f64);
+                self.timed = None;
+            } else if self.srtt.is_some() {
+                // progress after a backed-off timeout: back to the estimate
+                self.sample_rtt(self.srtt.unwrap());
+            }
+            self.dupacks = 0;
+            self.rtx_at = (self.in_flight() > 0).then_some(now + self.rto);
+        } else if ack == self.snd_una && self.in_flight() > 0 && !has_data && wnd == self.client_wnd {
+            self.dupacks += 1;
+            fast = self.dupacks == 3;
+        }
+        if self.fin_sent && ack == self.snd_nxt {
+            self.fin_acked = true;
+        }
+        if seq_lt(self.wl1, seq) || (self.wl1 == seq && !seq_lt(ack, self.wl2)) {
+            self.client_wnd = wnd;
+            self.wl1 = seq;
+            self.wl2 = ack;
+        }
+        if self.needs_probe() && self.rtx_at.is_none() {
+            self.rtx_at = Some(now + self.rto);
+        }
+        fast
+    }
+
+    /// Resends the oldest unacknowledged segment, the FIN, or a window probe.
+    fn retransmit(&mut self, out: &mut Out) {
+        self.timed = None;
+        if self.unacked() > 0 {
+            let n = self.mss.min(self.unacked());
+            let data = self.sent[self.sent_at..self.sent_at + n].to_vec();
+            let seq = self.snd_una;
+            self.segment(out, seq, ACK | PSH, &data);
+        } else {
+            // The FIN again; or, for a probe, an old sequence number, which the client must
+            // answer with an ACK carrying its window.
+            let flags = if self.fin_sent && !self.fin_acked { FIN | ACK } else { ACK };
+            let seq = self.snd_nxt.wrapping_sub(1);
+            self.segment(out, seq, flags, &[]);
+        }
+    }
+
+    /// The retransmission timer: fires when due, backing off each time.
+    fn on_timer(&mut self, out: &mut Out, now: u64) {
+        let Some(at) = self.rtx_at else { return };
+        if at > now {
+            return;
+        }
+        if self.in_flight() > 0 || self.needs_probe() {
+            self.retransmit(out);
+            self.rto = (self.rto * 2).min(MAX_RTO_MS);
+            self.rtx_at = Some(now + self.rto);
+        } else {
+            self.rtx_at = None;
+        }
+    }
+
     fn pending(&self) -> usize {
         self.to_up.len() - self.to_up_at
     }
@@ -508,7 +636,7 @@ impl Tcp {
 
     /// Reads upstream as far as the client's window allows and sends it on in segments.
     /// Err: the upstream socket is broken.
-    fn read_up(&mut self, out: &mut Out, buf: &mut [u8]) -> io::Result<()> {
+    fn read_up(&mut self, out: &mut Out, buf: &mut [u8], now: u64) -> io::Result<()> {
         let mut budget = READ_BUDGET;
         while self.wants_read() && budget > 0 {
             let want = self.room().min(budget).min(buf.len());
@@ -524,6 +652,10 @@ impl Tcp {
                         let seq = self.snd_nxt;
                         self.segment(out, seq, flags, c);
                         self.snd_nxt = self.snd_nxt.wrapping_add(c.len() as u32);
+                        self.sent.extend_from_slice(c);
+                        if self.timed.is_none() {
+                            self.timed = Some((self.snd_nxt, now));
+                        }
                     }
                 }
             }
@@ -533,6 +665,9 @@ impl Tcp {
             self.segment(out, seq, FIN | ACK, &[]);
             self.snd_nxt = self.snd_nxt.wrapping_add(1);
             self.fin_sent = true;
+        }
+        if self.in_flight() > 0 && self.rtx_at.is_none() {
+            self.rtx_at = Some(now + self.rto);
         }
         Ok(())
     }
@@ -572,6 +707,8 @@ enum Polled {
 pub struct Stack {
     protect: Protect,
     tcp: HashMap<Key, Tcp>,
+    /// TCP sessions that closed cleanly, and when: see [`TIME_WAIT_MS`].
+    closed: HashMap<Key, u64>,
     udp: HashMap<Key, Udp>,
     ping: HashMap<PingKey, Ping>,
     /// Sessions that owe the client an ACK.
@@ -583,6 +720,8 @@ pub struct Stack {
     ipv4_only: bool,
     clock: Instant,
     last_maintain: u64,
+    /// The earliest retransmission timer, on [`Stack::now`]'s clock.
+    next_timer: Option<u64>,
     isn: std::hash::RandomState,
 }
 
@@ -591,6 +730,7 @@ impl Stack {
         Stack {
             protect,
             tcp: HashMap::new(),
+            closed: HashMap::new(),
             udp: HashMap::new(),
             ping: HashMap::new(),
             acks: Vec::new(),
@@ -601,6 +741,7 @@ impl Stack {
             ipv4_only: false,
             clock: Instant::now(),
             last_maintain: 0,
+            next_timer: None,
             isn: std::hash::RandomState::new(),
         }
     }
@@ -636,13 +777,19 @@ impl Stack {
                 // SYN-ACK is still to come.
                 Some(s) if s.open && seg.seq == s.client_isn => s.syn_ack(&mut self.out),
                 Some(_) => {}
-                None if seg.flags & ACK == 0 => self.open_tcp(&seg),
+                None if seg.flags & ACK == 0 => {
+                    self.closed.remove(&key);
+                    self.open_tcp(&seg)
+                }
                 None => self.out.rst_for(&seg),
             }
             return;
         }
         let now = self.now();
         let Some(s) = self.tcp.get_mut(&key) else {
+            if self.closed.contains_key(&key) && seg.flags & FIN == 0 {
+                return; // a late segment of a session that ended well: nothing to say
+            }
             if seg.flags & FIN != 0 && seg.flags & ACK != 0 {
                 // Its session is gone (closed, or after cut all): let it finish closing.
                 self.out.tcp(seg.dst, seg.src, seg.ack, seg.seq.wrapping_add(seg.seq_len()), ACK, 0, &[], &[]);
@@ -656,13 +803,9 @@ impl Stack {
         }
         s.last_seen = now;
 
-        if seq_lt(s.snd_una, seg.ack) && !seq_lt(s.snd_nxt, seg.ack) {
-            s.snd_una = seg.ack;
+        if s.on_ack(seg.seq, seg.ack, seg.wnd, !seg.data.is_empty(), now) {
+            s.retransmit(&mut self.out);
         }
-        if s.fin_sent && seg.ack == s.snd_nxt {
-            s.fin_acked = true;
-        }
-        s.client_wnd = (seg.wnd as u32) << s.client_ws.unwrap_or(0);
 
         let diff = seg.seq.wrapping_sub(s.rcv_nxt) as i32;
         if diff > 0 {
@@ -709,6 +852,7 @@ impl Stack {
                 s.segment(&mut self.out, seq, ACK, &[]);
             }
             self.tcp.remove(&key);
+            self.closed.insert(key, self.clock.elapsed().as_millis() as u64);
         } else if s.need_ack {
             self.acks.push(key);
         }
@@ -750,6 +894,16 @@ impl Stack {
             fin_sent: false,
             fin_acked: false,
             last_seen: self.now(),
+            sent: Vec::new(),
+            sent_at: 0,
+            srtt: None,
+            rttvar: 0.0,
+            rto: INITIAL_RTO_MS,
+            timed: None,
+            rtx_at: None,
+            dupacks: 0,
+            wl1: seg.seq,
+            wl2: isn,
         };
         if connected {
             s.open = true;
@@ -780,7 +934,8 @@ impl Stack {
             broken |= s.flush_up().is_err();
         }
         if !broken && revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 {
-            broken |= s.read_up(&mut self.out, &mut self.buf).is_err();
+            let now = self.clock.elapsed().as_millis() as u64;
+            broken |= s.read_up(&mut self.out, &mut self.buf, now).is_err();
         }
         self.after_tcp(key, broken);
     }
@@ -901,6 +1056,7 @@ impl Stack {
             now.saturating_sub(u.last_seen) < idle
         });
         self.ping.retain(|_, p| now.saturating_sub(p.last_seen) < PING_IDLE_MS);
+        self.closed.retain(|_, at| now.saturating_sub(*at) < TIME_WAIT_MS);
         self.tcp.retain(|_, s| !(s.closing() && now.saturating_sub(s.last_seen) >= CLOSING_IDLE_MS));
     }
 }
@@ -957,6 +1113,15 @@ impl Network for Stack {
     }
 
     fn recv(&mut self, out: &mut Vec<Vec<u8>>) {
+        let now = self.now();
+        let mut next: Option<u64> = None;
+        for s in self.tcp.values_mut() {
+            s.on_timer(&mut self.out, now);
+            if let Some(at) = s.rtx_at {
+                next = Some(next.map_or(at, |n| n.min(at)));
+            }
+        }
+        self.next_timer = next;
         for key in std::mem::take(&mut self.acks) {
             if let Some(s) = self.tcp.get_mut(&key)
                 && s.need_ack
@@ -1010,6 +1175,10 @@ impl Network for Stack {
             }
         }
         self.polled = polled;
+    }
+
+    fn wake_in_ms(&self) -> Option<u64> {
+        self.next_timer.map(|at| at.saturating_sub(self.now()))
     }
 
     fn configure(&mut self, ipv6_upstream: bool, ipv4_only: bool) {
@@ -1162,6 +1331,29 @@ mod tests {
     }
 
     #[test]
+    fn late_segments_of_a_closed_session_get_no_rst() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = server.local_addr().unwrap();
+        let srv = std::thread::spawn(move || {
+            let (mut c, _) = server.accept().unwrap();
+            c.write_all(b"bye").unwrap();
+        });
+        let mut s = stack();
+        let mut app = App::new(40011, addr);
+        app.connect(&mut s);
+        app.send(&mut s, ACK | FIN, &[], &[]); // the app half-closes first, as nc does
+        let got = until(&mut s, |g| g.iter().any(|p| tcp_of(p).flags & FIN != 0));
+        let fin = tcp_of(got.last().unwrap());
+        app.ack = fin.seq.wrapping_add(1);
+        app.send(&mut s, ACK, &[], &[]);
+        assert_eq!(s.sessions().0, 0, "closed");
+        srv.join().unwrap();
+        // A late duplicate makes the app ACK again: silence, not an RST.
+        app.send(&mut s, ACK, &[], &[]);
+        assert!(turn(&mut s, 0).is_empty());
+    }
+
+    #[test]
     fn half_close_from_the_app_keeps_the_download_going() {
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = server.local_addr().unwrap();
@@ -1229,6 +1421,75 @@ mod tests {
         }
         assert_eq!(data.len(), SIZE);
         assert!(data == expect);
+        srv.join().unwrap();
+    }
+
+    /// A download where the app loses every `lose`-th ACK it sends (an outbound drop) and
+    /// also takes the window down to zero once, its update lost too. Without retransmission
+    /// and probing, both ends would wait for each other.
+    #[test]
+    fn lost_acks_and_a_lost_window_update_do_not_stall_a_download() {
+        const SIZE: usize = 1 << 20;
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = server.local_addr().unwrap();
+        let body: Vec<u8> = (0..SIZE).map(|i| (i * 13 % 241) as u8).collect();
+        let expect = body.clone();
+        let srv = std::thread::spawn(move || {
+            let (mut c, _) = server.accept().unwrap();
+            c.write_all(&body).unwrap();
+        });
+        let mut s = stack();
+        let mut app = App::new(40010, addr);
+        app.wnd = 256; // × 128 = 32 KB
+        app.connect(&mut s);
+
+        let mut data = Vec::new();
+        let mut sent_acks = 0u32;
+        let mut closed_once = false;
+        let mut retransmitted = 0;
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            assert!(Instant::now() < end, "stalled at {} of {SIZE}", data.len());
+            let mut fin = false;
+            let mut got_any = false;
+            for p in turn(&mut s, 20) {
+                let g = tcp_of(&p);
+                got_any = true;
+                if !g.data.is_empty() {
+                    if g.seq == app.ack {
+                        data.extend_from_slice(&g.data);
+                        app.ack = app.ack.wrapping_add(g.data.len() as u32);
+                    } else {
+                        retransmitted += 1; // already have it
+                    }
+                }
+                if g.flags & FIN != 0 && g.seq == app.ack {
+                    app.ack = app.ack.wrapping_add(1);
+                    fin = true;
+                }
+            }
+            if fin {
+                app.send(&mut s, ACK, &[], &[]);
+                break;
+            }
+            if got_any {
+                // Halfway, the app's buffer is "full": window 0, and the update that opens it
+                // again is lost. Only a probe from the stack gets things going.
+                if !closed_once && data.len() >= SIZE / 2 {
+                    closed_once = true;
+                    app.wnd = 0;
+                    app.send(&mut s, ACK, &[], &[]);
+                    app.wnd = 256;
+                    continue; // the opening update is never sent
+                }
+                sent_acks += 1;
+                if !sent_acks.is_multiple_of(3) {
+                    app.send(&mut s, ACK, &[], &[]);
+                }
+            }
+        }
+        assert!(data == expect, "{} bytes, intact", data.len());
+        assert!(retransmitted > 0 || closed_once);
         srv.join().unwrap();
     }
 

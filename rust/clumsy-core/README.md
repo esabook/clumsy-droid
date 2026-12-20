@@ -1,7 +1,8 @@
 # clumsy-core (spike)
 
-Clumsy's packet path in Rust, next to the Kotlin app and **not wired into it**. Here to learn
-Rust on real code and to measure whether moving the data plane to native is worth it.
+Clumsy's packet path in Rust. **Since 2026-12-20 it is the app's engine**: `RustTunnel.kt`
+hands it the TUN fd, and the Kotlin packet path (TunThread, Pipeline.kt, ConnectionHandler and
+the NIO service) is gone. Started as a spike to learn Rust on real code.
 
 | Rust | Ported from | Kotlin design → Rust design |
 |---|---|---|
@@ -28,9 +29,27 @@ purpose (each explained at the top of `net.rs`):
 - flow control both ways (client window, window scaling, our window = room in a 1 MB buffer);
   Kotlin buffered without limit, which a bandwidth limit could fill;
 - data goes upstream as it arrives, not on PSH; ACKs at most one per session per loop turn;
-- UDP/ping sessions expire when idle.
+- UDP/ping sessions expire when idle;
+- retransmission towards the app (RFC 6298 timer, fast retransmit, window probe) and a
+  TIME-WAIT for closed sessions. Both were found on the emulator: flow control without
+  retransmission deadlocks when the app's ACK is dropped, and an RST to a late duplicate after
+  the close throws away data the app has not read yet.
 
-Not wired into the app yet: `ClumsyVpnService` still starts `TunThread`.
+Also in the engine for the app: per-interval counts and a delay histogram for the report
+(`take_counts`), the hosts list, and the pcap recording (`capture_start`/`capture_stop`).
+
+## In the app
+
+Gradle builds the library with cargo-ndk (arm64-v8a, armeabi-v7a, x86_64) and generates the
+Kotlin bindings from a host build (`:app:cargoNdk`, `:app:uniffiBindings`), so building the app
+needs cargo, cargo-ndk and those three Rust targets. The bindings use JNA (`libjnidispatch.so`).
+`RustTunnel.kt` is the only Kotlin that talks to the engine: settings within 50 ms of a change,
+counts every 200 ms.
+
+Checked on an x86_64 emulator (API 30), target `com.android.shell`: 50 MB downloads arrive
+whole (hash) with lag 40 ms + drop 5 % + duplicate 5 % + out of order 5 %; bandwidth, pause,
+cut all, capture and the report work. `examples/fetch.rs … half` checks a stream byte for byte;
+toybox `nc` is no good for that, as it quits on POLLHUP with data still unread.
 
 ## Run
 
