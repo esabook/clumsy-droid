@@ -381,7 +381,7 @@ impl<'a> Parser<'a> {
 mod tests {
     //! The cases of FilterTest.kt, one for one.
     use super::*;
-    use crate::hosts::tests::dns_response;
+    use crate::hosts::testing::dns_response;
 
     fn ip(s: &str) -> Vec<u8> {
         ipv4(s).map(|v| v.to_vec()).or_else(|| ipv6(s).map(|v| v.to_vec())).unwrap()

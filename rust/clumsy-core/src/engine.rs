@@ -1,15 +1,16 @@
-//! The packet loop: one thread owns the TUN fd, both pipelines and the host table.
+//! The engine Kotlin drives: clumsy's stage (`ClumsyStage`) in tunnel-core's loop.
 //!
 //! Kotlin today (TunThread.kt): a reader thread, two pipeline worker threads with a lock each,
 //! a NIO thread, a global Hosts map and atomics shared between them.
-//! Here: one thread, `poll(2)` on the TUN fd and an eventfd, and a deadline from the pipelines.
-//! Everything the loop touches is owned by it, so there is nothing to lock on the packet path.
-//! Control (config, pause, seed, stop) arrives through a mutex the loop checks only when the
-//! eventfd says something changed; stats go out the same way, at most every 100 ms.
+//! Here: one thread runs [`tunnel_core::tunnel::run`], which owns the TUN fd, the network side
+//! and the stage (both pipelines, the filter, the host table, the recording), and sleeps in
+//! one `poll(2)`. Nothing on the packet path is locked. Control (config, pause, seed, stop)
+//! arrives through a mutex the stage checks only when the [`Waker`] says something changed;
+//! stats go out the same way, at most every 100 ms.
 //!
-//! Where packets go after the outbound pipeline is [`Network`]: for the app, [`crate::net::Stack`]
-//! (the TCP/UDP termination of ConnectionHandler.kt); tests also use a reflector. Its sockets
-//! join the same `poll`.
+//! Where packets go after the outbound pipeline is a [`Network`]: for the app,
+//! [`tunnel_core::net::Stack`] (the TCP/UDP termination of ConnectionHandler.kt); tests also
+//! use a reflector.
 
 use crate::config::{Config, FUNC_COUNT};
 use crate::filter::{self, Filter};
@@ -18,32 +19,14 @@ use crate::pipeline::{PipeStats, Pipeline, HIST};
 use crate::Direction;
 use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Write};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{FromRawFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
+use tunnel_core::tunnel::{self, LoopStats, Stage, Waker};
 
-/// The network side of the tunnel: takes the app's packets after impairment and hands back
-/// the replies.
-pub trait Network: Send + 'static {
-    /// An outbound packet that has been through the outbound pipeline.
-    fn send(&mut self, packet: Vec<u8>);
-    /// Moves packets for the app into `out`. Called every turn of the loop.
-    fn recv(&mut self, out: &mut Vec<Vec<u8>>);
-    /// Appends the descriptors (its sockets) and events that should wake the loop.
-    fn poll_fds(&mut self, _fds: &mut Vec<libc::pollfd>) {}
-    /// After `poll`: the entries `poll_fds` appended, in the same order, with `revents`.
-    fn ready(&mut self, _fds: &[libc::pollfd]) {}
-    /// How soon it needs `recv` called again for its own timers, if at all.
-    fn wake_in_ms(&self) -> Option<u64> {
-        None
-    }
-    /// Whether the network under the tunnel has IPv6, and whether the user wants IPv4 only.
-    fn configure(&mut self, _ipv6_upstream: bool, _ipv4_only: bool) {}
-    /// Resets every connection, as when the device changes network.
-    fn cut_all(&mut self) {}
-}
+pub use tunnel_core::tunnel::Network;
 
 /// `VpnService.protect`, from Kotlin: keeps a socket of ours out of the tunnel.
 #[uniffi::export(with_foreign)]
@@ -68,8 +51,10 @@ impl std::fmt::Display for EngineError {
 
 impl std::error::Error for EngineError {}
 
-fn last_os_error() -> EngineError {
-    EngineError::Io { reason: std::io::Error::last_os_error().to_string() }
+impl From<std::io::Error> for EngineError {
+    fn from(e: std::io::Error) -> Self {
+        EngineError::Io { reason: e.to_string() }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
@@ -199,7 +184,7 @@ struct Control {
 struct Shared {
     control: Mutex<Control>,
     dirty: AtomicBool,
-    wake: OwnedFd,
+    waker: Waker,
     snapshot: Mutex<Snapshot>,
     counts: Mutex<Counts>,
     /// The last `Control::version` the loop has applied.
@@ -215,9 +200,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Shared {
     fn signal(&self) {
         self.dirty.store(true, Ordering::Release);
-        let one: u64 = 1;
-        // SAFETY: writing 8 bytes from a valid u64 to an eventfd we own.
-        unsafe { libc::write(self.wake.as_raw_fd(), (&one as *const u64).cast(), 8) };
+        self.waker.wake();
     }
 
     /// Queues a change for the loop; returns its generation, for [`Shared::wait_applied`].
@@ -250,17 +233,11 @@ pub struct Engine {
 impl Engine {
     #[uniffi::constructor]
     pub fn new(config: Config) -> Result<Arc<Self>, EngineError> {
-        // SAFETY: plain syscall; the fd is checked and then owned.
-        let fd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
-        if fd < 0 {
-            return Err(last_os_error());
-        }
         Ok(Arc::new(Engine {
             shared: Arc::new(Shared {
                 control: Mutex::new(Control::default()),
                 dirty: AtomicBool::new(false),
-                // SAFETY: fd is a fresh, valid descriptor nobody else owns.
-                wake: unsafe { OwnedFd::from_raw_fd(fd) },
+                waker: Waker::new()?,
                 snapshot: Mutex::new(Snapshot::default()),
                 counts: Mutex::new(Counts::default()),
                 applied: Mutex::new(0),
@@ -359,37 +336,31 @@ impl Engine {
         if slot.as_ref().is_some_and(|t| !t.is_finished()) {
             return Err(EngineError::AlreadyRunning);
         }
-        // SAFETY: fcntl on a descriptor we own.
-        let ok = unsafe {
-            let flags = libc::fcntl(tun.as_raw_fd(), libc::F_GETFL);
-            flags >= 0 && libc::fcntl(tun.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) >= 0
-        };
-        if !ok {
-            return Err(last_os_error());
-        }
+        tunnel::set_nonblocking(&tun)?;
         lock(&self.shared.control).stop = false;
         *lock(&self.shared.applied) = 0;
         let shared = self.shared.clone();
         let config = lock(&self.initial).clone();
         let t = std::thread::Builder::new()
             .name("clumsy-rs".into())
-            .spawn(move || Loop::new(shared, tun, net, config, seed).run())
+            .spawn(move || {
+                let stage = ClumsyStage::new(shared.clone(), config, seed);
+                tunnel::run(tun, net, stage, &shared.waker)
+            })
             .map_err(|e| EngineError::Io { reason: e.to_string() })?;
         *slot = Some(t);
         Ok(())
     }
 }
 
-/// Packets read from the TUN per turn before the pipelines get to run.
-const READ_BATCH: usize = 64;
 const STATS_EVERY_MS: u64 = 100;
-/// Longest sleep when nothing is due: keeps stats and a polling-only Network fresh.
-const IDLE_MS: u64 = 250;
 
-struct Loop<N> {
+/// What clumsy does between the TUN and the network: both pipelines, the filter that decides
+/// what they apply to, the host names the filter matches, the recording and the stats.
+struct ClumsyStage {
     shared: Arc<Shared>,
-    tun: OwnedFd,
-    net: N,
+    /// Applied in [`Stage::start`], when the network is there to be configured.
+    initial: Option<Config>,
     config: Config,
     paused: bool,
     /// What the pipelines apply: all off while paused.
@@ -398,11 +369,11 @@ struct Loop<N> {
     hosts: Hosts,
     outbound: Pipeline,
     inbound: Pipeline,
-    clock: Instant,
     tun_write_errors: u64,
     ipv6_upstream: bool,
     /// Stats as of the last publish, to count what happened since.
     published: [PipeStats; 2],
+    last_publish: u64,
     recorder: Option<Recorder>,
     capture_ended: Option<String>,
     /// (packets, bytes) per [`traffic_kind`] since the last publish.
@@ -460,12 +431,11 @@ impl Recorder {
     }
 }
 
-impl<N: Network> Loop<N> {
-    fn new(shared: Arc<Shared>, tun: OwnedFd, net: N, config: Config, seed: i64) -> Self {
-        let mut l = Loop {
+impl ClumsyStage {
+    fn new(shared: Arc<Shared>, config: Config, seed: i64) -> Self {
+        ClumsyStage {
             shared,
-            tun,
-            net,
+            initial: Some(config),
             config: Config::default(),
             paused: false,
             effective: Config::default(),
@@ -473,77 +443,23 @@ impl<N: Network> Loop<N> {
             hosts: Hosts::default(),
             outbound: Pipeline::new(Direction::Outbound, seed),
             inbound: Pipeline::new(Direction::Inbound, seed),
-            clock: Instant::now(),
             tun_write_errors: 0,
             ipv6_upstream: false,
             published: [PipeStats::default(), PipeStats::default()],
+            last_publish: 0,
             recorder: None,
             capture_ended: None,
             traffic: [0; 2 * TRAFFIC_KINDS],
-        };
-        l.set_config(config);
-        l
+        }
     }
 
-    fn now(&self) -> u64 {
-        self.clock.elapsed().as_millis() as u64
-    }
-
-    fn set_config(&mut self, config: Config) {
+    fn set_config<N: Network>(&mut self, net: &mut N, config: Config) {
         // Parsed once per change, not per packet. A bad filter means everything is in scope,
         // as in Impairer.inScope.
         self.filter = Filter::parse(&config.filter).ok();
-        self.net.configure(self.ipv6_upstream, config.ipv4_only);
+        net.configure(self.ipv6_upstream, config.ipv4_only);
         self.config = config;
         self.effective = if self.paused { self.config.all_off() } else { self.config.clone() };
-    }
-
-    /// Applies pending control changes; false when asked to stop.
-    fn take_control(&mut self) -> bool {
-        if !self.shared.dirty.swap(false, Ordering::AcqRel) {
-            return true;
-        }
-        let c = {
-            let mut guard = lock(&self.shared.control);
-            let version = guard.version;
-            std::mem::replace(&mut *guard, Control { version, ..Control::default() })
-        };
-        if let Some(p) = c.paused {
-            self.paused = p;
-            let cfg = c.config.clone().unwrap_or_else(|| self.config.clone());
-            self.set_config(cfg);
-        } else if let Some(cfg) = c.config {
-            self.set_config(cfg);
-        }
-        if let Some(seed) = c.seed {
-            self.outbound.reseed(seed);
-            self.inbound.reseed(seed);
-        }
-        if c.clear_hosts {
-            self.hosts.clear();
-        }
-        if let Some(v6) = c.ipv6_upstream {
-            self.ipv6_upstream = v6;
-            self.net.configure(v6, self.config.ipv4_only);
-        }
-        if c.cut_all {
-            self.net.cut_all();
-        }
-        if let Some(capture) = c.capture {
-            if let Some(mut r) = self.recorder.take() {
-                let _ = r.out.flush();
-            }
-            // A file that cannot be opened ends the recording at once.
-            if let Some(path) = capture {
-                match Recorder::open(path.clone()) {
-                    Ok(r) => self.recorder = Some(r),
-                    Err(_) => self.capture_ended = Some(path),
-                }
-            }
-        }
-        *lock(&self.shared.applied) = c.version;
-        self.shared.applied_cv.notify_all();
-        !c.stop
     }
 
     fn bypass(&self, b: &[u8], dir: Direction) -> bool {
@@ -555,41 +471,6 @@ impl<N: Network> Loop<N> {
             Some(remote) => !f.matches(&remote, &self.hosts),
             None => true,
         }
-    }
-
-    fn submit(&mut self, dir: Direction, now: u64, packet: Vec<u8>) {
-        if let Some(r) = filter::remote_of(&packet, dir) {
-            let k = traffic_kind(r.protocol, r.port.unwrap_or(0));
-            self.traffic[2 * k] += 1;
-            self.traffic[2 * k + 1] += packet.len() as u64;
-        }
-        self.hosts.observe(&packet, dir);
-        let bypass = self.bypass(&packet, dir);
-        let p = if dir == Direction::Outbound { &mut self.outbound } else { &mut self.inbound };
-        p.submit(now, packet, &self.effective, bypass);
-    }
-
-    /// Reads up to a batch from the TUN; false when it is closed or broken.
-    fn read_tun(&mut self, buf: &mut [u8], now: u64) -> bool {
-        for _ in 0..READ_BATCH {
-            // SAFETY: reading into a buffer we own, at most its length.
-            let n = unsafe { libc::read(self.tun.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
-            if n > 0 {
-                let p = &buf[..n as usize];
-                if let Some(r) = &mut self.recorder
-                    && !r.record(p)
-                {
-                    self.end_capture();
-                }
-                self.submit(Direction::Outbound, now, p.to_vec());
-            } else if n == 0 {
-                return false;
-            } else {
-                let e = std::io::Error::last_os_error();
-                return matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted);
-            }
-        }
-        true
     }
 
     /// The recording is over without being asked (full, or the disk failed).
@@ -637,90 +518,124 @@ impl<N: Network> Loop<N> {
             capture_ended: self.capture_ended.clone(),
         };
     }
+}
 
-    fn run(mut self) {
-        let mut buf = vec![0u8; 65536];
-        let mut inbox: Vec<Vec<u8>> = Vec::new();
-        let mut last_stats = 0;
-        let mut fds: Vec<libc::pollfd> = Vec::new();
-        let tun_fd = self.tun.as_raw_fd();
-        let wake_fd = self.shared.wake.as_raw_fd();
-        loop {
-            if !self.take_control() {
-                break;
+impl Stage for ClumsyStage {
+    fn start<N: Network>(&mut self, net: &mut N) {
+        if let Some(config) = self.initial.take() {
+            self.set_config(net, config);
+        }
+    }
+
+    /// Applies pending control changes; false when asked to stop.
+    fn control<N: Network>(&mut self, net: &mut N) -> bool {
+        if !self.shared.dirty.swap(false, Ordering::AcqRel) {
+            return true;
+        }
+        let c = {
+            let mut guard = lock(&self.shared.control);
+            let version = guard.version;
+            std::mem::replace(&mut *guard, Control { version, ..Control::default() })
+        };
+        if let Some(p) = c.paused {
+            self.paused = p;
+            let cfg = c.config.clone().unwrap_or_else(|| self.config.clone());
+            self.set_config(net, cfg);
+        } else if let Some(cfg) = c.config {
+            self.set_config(net, cfg);
+        }
+        if let Some(seed) = c.seed {
+            self.outbound.reseed(seed);
+            self.inbound.reseed(seed);
+        }
+        if c.clear_hosts {
+            self.hosts.clear();
+        }
+        if let Some(v6) = c.ipv6_upstream {
+            self.ipv6_upstream = v6;
+            net.configure(v6, self.config.ipv4_only);
+        }
+        if c.cut_all {
+            net.cut_all();
+        }
+        if let Some(capture) = c.capture {
+            if let Some(mut r) = self.recorder.take() {
+                let _ = r.out.flush();
             }
-            let now = self.now();
-
-            // app → outbound pipeline → network
-            let tun_ok = self.read_tun(&mut buf, now);
-            let cfg = &self.effective;
-            let net = &mut self.net;
-            self.outbound.poll(now, cfg, |p| net.send(p));
-
-            // network → inbound pipeline → app
-            self.net.recv(&mut inbox);
-            for p in inbox.drain(..) {
-                self.submit(Direction::Inbound, now, p);
-            }
-            let mut errors = 0;
-            let mut capture_over = false;
-            let recorder = &mut self.recorder;
-            self.inbound.poll(now, &self.effective, |p| {
-                if let Some(r) = recorder.as_mut()
-                    && !capture_over
-                    && !r.record(&p)
-                {
-                    capture_over = true;
+            // A file that cannot be opened ends the recording at once.
+            if let Some(path) = capture {
+                match Recorder::open(path.clone()) {
+                    Ok(r) => self.recorder = Some(r),
+                    Err(_) => self.capture_ended = Some(path),
                 }
-                // SAFETY: writing a buffer we own to the TUN fd we own.
-                let n = unsafe { libc::write(tun_fd, p.as_ptr().cast(), p.len()) };
-                if n != p.len() as isize {
-                    errors += 1;
-                }
-            });
-            self.tun_write_errors += errors;
-            if capture_over {
-                self.end_capture();
-            }
-
-            if !tun_ok {
-                break;
-            }
-            if now >= last_stats + STATS_EVERY_MS {
-                self.publish(true);
-                last_stats = now;
-            }
-
-            // Sleep until a packet is due, the TUN or the network has data, or control changes.
-            let due = [self.outbound.next_deadline(), self.inbound.next_deadline()]
-                .into_iter()
-                .flatten()
-                .min();
-            let mut timeout = due.map_or(IDLE_MS, |d| d.saturating_sub(self.now()).min(IDLE_MS));
-            if let Some(t) = self.net.wake_in_ms() {
-                timeout = timeout.min(t);
-            }
-            fds.clear();
-            fds.extend([tun_fd, wake_fd].map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 }));
-            self.net.poll_fds(&mut fds);
-            // SAFETY: fds is a valid array of pollfd for the duration of the call.
-            let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout as i32) };
-            if n > 0 {
-                self.net.ready(&fds[2..]);
-            }
-            if fds[1].revents & libc::POLLIN != 0 {
-                let mut v: u64 = 0;
-                // SAFETY: reading 8 bytes into a u64 from our eventfd.
-                unsafe { libc::read(wake_fd, (&mut v as *mut u64).cast(), 8) };
             }
         }
+        *lock(&self.shared.applied) = c.version;
+        self.shared.applied_cv.notify_all();
+        !c.stop
+    }
+
+    fn submit(&mut self, now: u64, dir: Direction, packet: Vec<u8>) {
+        // Outgoing packets are recorded as the app sent them, before anything is done to them.
+        if dir == Direction::Outbound
+            && let Some(r) = &mut self.recorder
+            && !r.record(&packet)
+        {
+            self.end_capture();
+        }
+        if let Some(r) = filter::remote_of(&packet, dir) {
+            let k = traffic_kind(r.protocol, r.port.unwrap_or(0));
+            self.traffic[2 * k] += 1;
+            self.traffic[2 * k + 1] += packet.len() as u64;
+        }
+        self.hosts.observe(&packet, dir);
+        let bypass = self.bypass(&packet, dir);
+        let p = if dir == Direction::Outbound { &mut self.outbound } else { &mut self.inbound };
+        p.submit(now, packet, &self.effective, bypass);
+    }
+
+    fn poll(&mut self, now: u64, dir: Direction, mut sink: impl FnMut(Vec<u8>)) {
+        if dir == Direction::Outbound {
+            self.outbound.poll(now, &self.effective, sink);
+            return;
+        }
+        // Incoming packets are recorded as the app receives them.
+        let mut capture_over = false;
+        let recorder = &mut self.recorder;
+        self.inbound.poll(now, &self.effective, |p| {
+            if let Some(r) = recorder.as_mut()
+                && !capture_over
+                && !r.record(&p)
+            {
+                capture_over = true;
+            }
+            sink(p);
+        });
+        if capture_over {
+            self.end_capture();
+        }
+    }
+
+    fn next_deadline(&self) -> Option<u64> {
+        [self.outbound.next_deadline(), self.inbound.next_deadline()].into_iter().flatten().min()
+    }
+
+    fn turn_done(&mut self, now: u64, stats: &LoopStats) {
+        self.tun_write_errors = stats.tun_write_errors;
+        if now >= self.last_publish + STATS_EVERY_MS {
+            self.publish(true);
+            self.last_publish = now;
+        }
+    }
+
+    fn finished(&mut self, stats: &LoopStats) {
+        self.tun_write_errors = stats.tun_write_errors;
         if let Some(mut r) = self.recorder.take() {
             let _ = r.out.flush();
         }
         self.publish(false);
         *lock(&self.shared.applied) = u64::MAX; // nobody waits on a loop that has ended
         self.shared.applied_cv.notify_all();
-        // `self.tun` drops here: the TUN fd is closed.
     }
 }
 
@@ -731,7 +646,8 @@ mod tests {
     use super::*;
     use crate::config::Func;
     use crate::pipeline::tests::{tcp, udp, PAYLOAD_AT};
-    use std::time::Duration;
+    use std::os::fd::AsRawFd;
+    use std::time::{Duration, Instant};
 
     /// Sends every packet straight back with source and destination swapped.
     struct Reflect(Vec<Vec<u8>>);

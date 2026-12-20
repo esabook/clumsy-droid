@@ -221,10 +221,9 @@ pub fn sni(b: &[u8], start: usize, end: usize) -> Option<String> {
     None
 }
 
-#[cfg(test)]
-pub(crate) mod tests {
-    use super::*;
-
+/// Made-up messages for tests, here and in crates built on this one (feature `test-util`).
+#[cfg(any(test, feature = "test-util"))]
+pub mod testing {
     fn name(out: &mut Vec<u8>, n: &str) {
         for label in n.split('.') {
             out.push(label.len() as u8);
@@ -279,6 +278,12 @@ pub(crate) mod tests {
         rec.extend_from_slice(&hs);
         rec
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testing::{client_hello, dns_response};
+    use super::*;
 
     #[test]
     fn seen_hosts_lists_asked_names_most_recent_first() {

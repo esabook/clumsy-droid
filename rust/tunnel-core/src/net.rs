@@ -22,13 +22,18 @@
 //!   `InetAddress.isReachable` on a thread pool and answered after it returned.
 //! - UDP and ping sessions expire when idle; Kotlin kept them until the tunnel closed.
 //!
+//! An app that wants a say per connection (allow or refuse it, how fast to read the server)
+//! gives the stack [`FlowHooks`]; without them ([`NoHooks`]) it carries everything as fast as
+//! the app takes it.
+//!
 //! Retransmission towards the app is needed even though the inbound pipeline never loses a
 //! TCP segment (a drop is delivered late, see pipeline.rs): with flow control, a lost ACK from
 //! the app (outbound drop) would otherwise leave both sides waiting for each other. So data is
 //! kept until acknowledged and resent on a timeout (RFC 6298) or three duplicate ACKs, and a
 //! closed window is probed. Kotlin needed none of this only because it ignored the window.
 
-use crate::engine::Network;
+use crate::tunnel::Network;
+use crate::Direction;
 use crate::packet::{u16_at, PacketInfo, PROTO_ICMP, PROTO_ICMPV6, PROTO_TCP, PROTO_UDP};
 use std::collections::HashMap;
 use std::hash::BuildHasher;
@@ -43,11 +48,11 @@ pub type Protect = Box<dyn FnMut(RawFd) -> bool + Send>;
 /// The tunnel's MTU, as TunThread.MTU.
 pub const MTU: usize = 1500;
 
-pub(crate) const FIN: u8 = 0x01;
-pub(crate) const SYN: u8 = 0x02;
+pub const FIN: u8 = 0x01;
+pub const SYN: u8 = 0x02;
 const RST: u8 = 0x04;
 const PSH: u8 = 0x08;
-pub(crate) const ACK: u8 = 0x10;
+pub const ACK: u8 = 0x10;
 
 /// Client data waiting for the upstream socket, per session; also the most we advertise.
 const UP_BUF: usize = 1 << 20;
@@ -81,12 +86,75 @@ type Key = (SocketAddr, SocketAddr);
 /// (app address, remote address, echo identifier) of a ping session.
 type PingKey = (IpAddr, IpAddr, u16);
 
+// ------------------------------------------------------------------ hooks
+
+/// A TCP connection or a UDP association, as [`FlowHooks`] see it. Ping is not a flow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Flow {
+    /// [`PROTO_TCP`] or [`PROTO_UDP`].
+    pub proto: u8,
+    /// The app's end, as the app sees it.
+    pub app: SocketAddr,
+    pub remote: SocketAddr,
+}
+
+impl Flow {
+    fn tcp(key: Key) -> Self {
+        Flow { proto: PROTO_TCP, app: key.0, remote: key.1 }
+    }
+
+    fn udp(key: Key) -> Self {
+        Flow { proto: PROTO_UDP, app: key.0, remote: key.1 }
+    }
+}
+
+/// What to do with a new flow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    Allow,
+    /// TCP: the app gets an RST at once, as from a closed port. UDP: the datagram is dropped.
+    Reject,
+    /// Nothing happens: the app's SYN or datagram is lost and it may try again.
+    Drop,
+}
+
+/// An app's say in the stack's flows. Called on the loop's thread; `now` is ms on the stack's
+/// clock. Every flow allowed by [`FlowHooks::on_open`] gets exactly one
+/// [`FlowHooks::on_close`], whatever ends it.
+pub trait FlowHooks: Send + 'static {
+    /// A new flow: the app's SYN, or the first datagram between two addresses. Called before
+    /// any socket is opened for it.
+    fn on_open(&mut self, _flow: &Flow, _now: u64) -> Verdict {
+        Verdict::Allow
+    }
+    /// How many bytes the stack may read from the server of a TCP flow now (the stack never
+    /// reads more than its own per-turn budget either). 0 leaves the server's data in the
+    /// socket, so TCP slows the server down; say in [`FlowHooks::wake_in_ms`] when to ask again.
+    fn read_budget(&mut self, _flow: &Flow, _now: u64) -> usize {
+        usize::MAX
+    }
+    /// Bytes that went through: written to the server (outbound) or read from it (inbound).
+    fn on_bytes(&mut self, _flow: &Flow, _dir: Direction, _n: usize, _now: u64) {}
+    fn on_close(&mut self, _flow: &Flow) {}
+    /// How soon the hooks want to be asked again (a read budget refilling), if at all.
+    fn wake_in_ms(&self, _now: u64) -> Option<u64> {
+        None
+    }
+}
+
+/// No say: every flow allowed, read as fast as the app takes it.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NoHooks;
+
+impl FlowHooks for NoHooks {}
+
 // ------------------------------------------------------------------ building packets
 
-/// Packets for the app, and the IPv4 identification counter they share.
+/// Packets for the app, and the IPv4 identification counter they share. Public so tests (here
+/// and in crates built on this one) can write the app's side of a connection.
 #[derive(Default)]
-pub(crate) struct Out {
-    pub(crate) packets: Vec<Vec<u8>>,
+pub struct Out {
+    pub packets: Vec<Vec<u8>>,
     ip_id: u16,
 }
 
@@ -152,8 +220,9 @@ impl Out {
         self.packets.push(p);
     }
 
+    /// A TCP segment from `from` to `to`, checksums filled in.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn tcp(&mut self, from: SocketAddr, to: SocketAddr, seq: u32, ack: u32, flags: u8, wnd: u16, opts: &[u8], data: &[u8]) {
+    pub fn tcp(&mut self, from: SocketAddr, to: SocketAddr, seq: u32, ack: u32, flags: u8, wnd: u16, opts: &[u8], data: &[u8]) {
         debug_assert_eq!(opts.len() % 4, 0);
         let hl = 20 + opts.len();
         self.ip(from.ip(), to.ip(), PROTO_TCP, hl + data.len(), |p| {
@@ -640,14 +709,17 @@ impl Tcp {
         out.tcp(self.remote, self.client, self.snd_nxt, self.rcv_nxt, RST | ACK, 0, &[], &[]);
     }
 
-    /// Writes what the client sent upstream. Err: the upstream socket is broken.
-    fn flush_up(&mut self) -> io::Result<()> {
+    /// Writes what the client sent upstream; how much it wrote. Err: the upstream socket is
+    /// broken.
+    fn flush_up(&mut self) -> io::Result<usize> {
+        let mut written = 0;
         while self.pending() > 0 {
             let n = send(&self.fd, &self.to_up[self.to_up_at..])?;
             if n == 0 {
                 break;
             }
             self.to_up_at += n;
+            written += n;
         }
         if self.pending() == 0 {
             self.to_up.clear();
@@ -666,13 +738,13 @@ impl Tcp {
         if self.adv_wnd < UP_BUF / 4 && free >= UP_BUF / 2 {
             self.need_ack = true;
         }
-        Ok(())
+        Ok(written)
     }
 
-    /// Reads upstream as far as the client's window allows and sends it on in segments.
-    /// Err: the upstream socket is broken.
-    fn read_up(&mut self, out: &mut Out, buf: &mut [u8], now: u64) -> io::Result<()> {
-        let mut budget = READ_BUDGET;
+    /// Reads upstream, at most `budget` bytes and as far as the client's window allows, and
+    /// sends it on in segments; how much it read. Err: the upstream socket is broken.
+    fn read_up(&mut self, out: &mut Out, buf: &mut [u8], now: u64, mut budget: usize) -> io::Result<usize> {
+        let mut read = 0;
         while self.wants_read() && budget > 0 {
             let want = self.room().min(budget).min(buf.len());
             match recv(&self.fd, &mut buf[..want])? {
@@ -680,6 +752,7 @@ impl Tcp {
                 Some(0) => self.up_eof = true,
                 Some(n) => {
                     budget -= n;
+                    read += n;
                     let mut chunks = buf[..n].chunks(self.mss).peekable();
                     while let Some(c) = chunks.next() {
                         // PSH on the last segment of a read, as SocketChannelReader did.
@@ -704,7 +777,7 @@ impl Tcp {
         if self.in_flight() > 0 && self.rtx_at.is_none() {
             self.rtx_at = Some(now + self.rto);
         }
-        Ok(())
+        Ok(read)
     }
 
     /// Both FINs acknowledged, and everything the app sent written upstream.
@@ -739,9 +812,10 @@ enum Polled {
 
 // ------------------------------------------------------------------ the stack
 
-/// The TCP/UDP/ping termination. One per tunnel, driven by the engine's loop.
-pub struct Stack {
+/// The TCP/UDP/ping termination. One per tunnel, driven by the loop ([`crate::tunnel::run`]).
+pub struct Stack<H = NoHooks> {
     protect: Protect,
+    hooks: H,
     tcp: HashMap<Key, Tcp>,
     /// TCP sessions that closed cleanly, and when: see [`TIME_WAIT_MS`].
     closed: HashMap<Key, (u64, u32)>,
@@ -763,8 +837,15 @@ pub struct Stack {
 
 impl Stack {
     pub fn new(protect: Protect) -> Self {
+        Stack::with_hooks(protect, NoHooks)
+    }
+}
+
+impl<H: FlowHooks> Stack<H> {
+    pub fn with_hooks(protect: Protect, hooks: H) -> Self {
         Stack {
             protect,
+            hooks,
             tcp: HashMap::new(),
             closed: HashMap::new(),
             udp: HashMap::new(),
@@ -780,6 +861,14 @@ impl Stack {
             next_timer: None,
             isn: std::hash::RandomState::new(),
         }
+    }
+
+    pub fn hooks(&self) -> &H {
+        &self.hooks
+    }
+
+    pub fn hooks_mut(&mut self) -> &mut H {
+        &mut self.hooks
     }
 
     /// Open sessions: (TCP, UDP, ping).
@@ -810,6 +899,7 @@ impl Stack {
                 // The app gave up: reset upstream as well.
                 let s = self.tcp.remove(&key).unwrap();
                 abort(s.fd);
+                self.hooks.on_close(&Flow::tcp(key));
             } else if (off as usize) < UP_BUF && s.open {
                 let seq = s.snd_nxt;
                 s.segment(&mut self.out, seq, ACK, &[]);
@@ -890,7 +980,15 @@ impl Stack {
                 s.need_ack = true;
             }
         }
-        let broken = s.flush_up().is_err();
+        let broken = match s.flush_up() {
+            Ok(n) => {
+                if n > 0 {
+                    self.hooks.on_bytes(&Flow::tcp(key), Direction::Outbound, n, now);
+                }
+                false
+            }
+            Err(_) => true,
+        };
         self.after_tcp(key, broken);
     }
 
@@ -902,6 +1000,7 @@ impl Stack {
             if let Some(s) = self.tcp.remove(&key) {
                 abort(s.fd);
             }
+            self.hooks.on_close(&Flow::tcp(key));
         } else if s.done() {
             if s.need_ack {
                 let seq = s.snd_nxt;
@@ -910,12 +1009,20 @@ impl Stack {
             let isn = s.client_isn;
             self.tcp.remove(&key);
             self.closed.insert(key, (self.clock.elapsed().as_millis() as u64, isn));
+            self.hooks.on_close(&Flow::tcp(key));
         } else if s.need_ack {
             self.acks.push(key);
         }
     }
 
     fn open_tcp(&mut self, seg: &Seg) {
+        let key = (seg.src, seg.dst);
+        let now = self.now();
+        match self.hooks.on_open(&Flow::tcp(key), now) {
+            Verdict::Allow => {}
+            Verdict::Reject => return self.out.rst_for(seg),
+            Verdict::Drop => return,
+        }
         let (mss, ws) = seg.syn_options();
         let v6 = seg.src.is_ipv6();
         // Segments to the client: its MSS (RFC 9293 defaults when it sent none), at most what
@@ -925,9 +1032,11 @@ impl Stack {
         let isn = self.isn.hash_one((seg.src, seg.dst, self.clock.elapsed().as_nanos())) as u32;
         let (fd, connected) = match open_socket(&seg.dst, libc::SOCK_STREAM, 0, &mut self.protect) {
             Ok(r) => r,
-            Err(_) => return self.out.rst_for(seg),
+            Err(_) => {
+                self.hooks.on_close(&Flow::tcp(key));
+                return self.out.rst_for(seg);
+            }
         };
-        let key = (seg.src, seg.dst);
         let mut s = Tcp {
             fd,
             client: seg.src,
@@ -983,17 +1092,28 @@ impl Stack {
                 let (client, remote, ack) = (s.client, s.remote, s.rcv_nxt);
                 self.out.tcp(remote, client, 0, ack, RST | ACK, 0, &[], &[]);
                 self.tcp.remove(&key);
+                self.hooks.on_close(&Flow::tcp(key));
             }
             return;
         }
+        let flow = Flow::tcp(key);
+        let now = self.clock.elapsed().as_millis() as u64;
         let mut broken = false;
         if revents & libc::POLLOUT != 0 {
-            broken |= s.flush_up().is_err();
+            match s.flush_up() {
+                Ok(0) => {}
+                Ok(n) => self.hooks.on_bytes(&flow, Direction::Outbound, n, now),
+                Err(_) => broken = true,
+            }
         }
         if !broken && revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 {
-            let now = self.clock.elapsed().as_millis() as u64;
             s.last_seen = now;
-            broken |= s.read_up(&mut self.out, &mut self.buf, now).is_err();
+            let budget = READ_BUDGET.min(self.hooks.read_budget(&flow, now));
+            match s.read_up(&mut self.out, &mut self.buf, now, budget) {
+                Ok(0) => {}
+                Ok(n) => self.hooks.on_bytes(&flow, Direction::Inbound, n, now),
+                Err(_) => broken = true,
+            }
         }
         self.after_tcp(key, broken);
     }
@@ -1002,11 +1122,14 @@ impl Stack {
     /// the sequence they expect next, upstream sockets are reset, UDP sockets closed so the
     /// next datagram leaves from a new port.
     fn reset_all(&mut self) {
-        for (_, s) in self.tcp.drain() {
+        for (key, s) in self.tcp.drain() {
             s.rst(&mut self.out);
             abort(s.fd);
+            self.hooks.on_close(&Flow::tcp(key));
         }
-        self.udp.clear();
+        for (key, _) in self.udp.drain() {
+            self.hooks.on_close(&Flow::udp(key));
+        }
         self.ping.clear();
         self.acks.clear();
     }
@@ -1032,22 +1155,34 @@ impl Stack {
         let now = self.now();
         let key = (client, remote);
         if !self.udp.contains_key(&key) {
-            let Ok((fd, _)) = open_socket(&remote, libc::SOCK_DGRAM, 0, &mut self.protect) else { return };
+            if self.hooks.on_open(&Flow::udp(key), now) != Verdict::Allow {
+                return;
+            }
+            let Ok((fd, _)) = open_socket(&remote, libc::SOCK_DGRAM, 0, &mut self.protect) else {
+                self.hooks.on_close(&Flow::udp(key));
+                return;
+            };
             self.udp.insert(key, Udp { fd, client, remote, last_seen: now });
         }
         let u = self.udp.get_mut(&key).unwrap();
         u.last_seen = now;
         // A full socket buffer or an ICMP error: the datagram is lost, as UDP may.
-        let _ = send(&u.fd, data);
+        if let Ok(n @ 1..) = send(&u.fd, data) {
+            self.hooks.on_bytes(&Flow::udp(key), Direction::Outbound, n, now);
+        }
     }
 
     fn udp_ready(&mut self, key: Key) {
         let Some(u) = self.udp.get_mut(&key) else { return };
+        let now = self.clock.elapsed().as_millis() as u64;
         let mut budget = READ_BUDGET;
         while budget > 0 {
             match recv(&u.fd, &mut self.buf) {
                 Ok(Some(n)) => {
                     budget = budget.saturating_sub(n.max(1));
+                    if n > 0 {
+                        self.hooks.on_bytes(&Flow::udp(key), Direction::Inbound, n, now);
+                    }
                     // Too big for the tunnel in one piece: the app's stack would get a fragment
                     // train we do not make. Rare (DNS over UDP stays small); dropped.
                     if n + 48 <= 65535 {
@@ -1109,23 +1244,32 @@ impl Stack {
     // ---------------------------------------------------------------- housekeeping
 
     fn maintain(&mut self, now: u64) {
+        let hooks = &mut self.hooks;
         self.udp.retain(|k, u| {
             let idle = if k.1.port() == 53 { DNS_IDLE_MS } else { UDP_IDLE_MS };
-            now.saturating_sub(u.last_seen) < idle
+            let keep = now.saturating_sub(u.last_seen) < idle;
+            if !keep {
+                hooks.on_close(&Flow::udp(*k));
+            }
+            keep
         });
         self.ping.retain(|_, p| now.saturating_sub(p.last_seen) < PING_IDLE_MS);
         self.closed.retain(|_, (at, _)| now.saturating_sub(*at) < TIME_WAIT_MS);
         let out = &mut self.out;
-        self.tcp.retain(|_, s| {
+        self.tcp.retain(|k, s| {
             let idle = now.saturating_sub(s.last_seen);
-            if s.closing() {
+            let keep = if s.closing() {
                 idle < CLOSING_IDLE_MS
             } else if idle >= OPEN_IDLE_MS {
                 s.rst(out);
                 false // dropping the fd closes it; the server sees a FIN
             } else {
                 true
+            };
+            if !keep {
+                hooks.on_close(&Flow::tcp(*k));
             }
+            keep
         });
     }
 }
@@ -1158,7 +1302,7 @@ fn empty_aaaa_answer(b: &[u8]) -> Option<Vec<u8>> {
     Some(r)
 }
 
-impl Network for Stack {
+impl<H: FlowHooks> Network for Stack<H> {
     fn send(&mut self, p: Vec<u8>) {
         let Some(info) = PacketInfo::parse(&p) else { return };
         // IPv4 fragments: no reassembly here, and only the first one has the ports.
@@ -1217,7 +1361,10 @@ impl Network for Stack {
             let events = if !s.open {
                 libc::POLLOUT
             } else {
-                (if s.wants_read() { libc::POLLIN } else { 0 }) | (if s.pending() > 0 { libc::POLLOUT } else { 0 })
+                // No budget: the server's data waits in the socket (FlowHooks::wake_in_ms says
+                // when to look again).
+                let read = s.wants_read() && self.hooks.read_budget(&Flow::tcp(*k), now) > 0;
+                (if read { libc::POLLIN } else { 0 }) | (if s.pending() > 0 { libc::POLLOUT } else { 0 })
             };
             // Nothing wanted: leave it out, or a hung-up socket would wake the loop forever.
             if events != 0 {
@@ -1251,7 +1398,12 @@ impl Network for Stack {
     }
 
     fn wake_in_ms(&self) -> Option<u64> {
-        self.next_timer.map(|at| at.saturating_sub(self.now()))
+        let now = self.now();
+        let timer = self.next_timer.map(|at| at.saturating_sub(now));
+        match (timer, self.hooks.wake_in_ms(now)) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     fn configure(&mut self, ipv6_upstream: bool, ipv4_only: bool) {
@@ -1280,7 +1432,7 @@ mod tests {
     }
 
     /// One turn of the engine's loop: poll the stack's sockets, let it act, collect output.
-    fn turn(s: &mut Stack, wait_ms: i32) -> Vec<Vec<u8>> {
+    fn turn<H: FlowHooks>(s: &mut Stack<H>, wait_ms: i32) -> Vec<Vec<u8>> {
         let mut fds = Vec::new();
         s.poll_fds(&mut fds);
         if !fds.is_empty() {
@@ -1336,7 +1488,7 @@ mod tests {
         fn new(port: u16, to: SocketAddr) -> Self {
             App { me: SocketAddr::new(APP.parse().unwrap(), port), to, seq: 1000, ack: 0, wnd: 65535, out: Out::default() }
         }
-        fn send(&mut self, s: &mut Stack, flags: u8, opts: &[u8], data: &[u8]) {
+        fn send<H: FlowHooks>(&mut self, s: &mut Stack<H>, flags: u8, opts: &[u8], data: &[u8]) {
             self.out.tcp(self.me, self.to, self.seq, self.ack, flags, self.wnd, opts, data);
             for p in self.out.packets.drain(..) {
                 s.send(p);
@@ -1344,7 +1496,7 @@ mod tests {
             self.seq = self.seq.wrapping_add(data.len() as u32 + (flags & (SYN | FIN) != 0) as u32);
         }
         /// SYN (MSS 1460, window scale 7) up to an established connection.
-        fn connect(&mut self, s: &mut Stack) -> Got {
+        fn connect<H: FlowHooks>(&mut self, s: &mut Stack<H>) -> Got {
             self.send(s, SYN, &[2, 4, 0x05, 0xB4, 1, 3, 3, 7], &[]);
             let synack = until(s, |p| !p.is_empty()).remove(0);
             let g = tcp_of(&synack);
@@ -1357,7 +1509,7 @@ mod tests {
     }
 
     /// Turns until `done` holds for everything received so far (at most 3 s).
-    fn until(s: &mut Stack, mut done: impl FnMut(&Vec<Vec<u8>>) -> bool) -> Vec<Vec<u8>> {
+    fn until<H: FlowHooks>(s: &mut Stack<H>, mut done: impl FnMut(&Vec<Vec<u8>>) -> bool) -> Vec<Vec<u8>> {
         let mut got = Vec::new();
         let end = Instant::now() + Duration::from_secs(3);
         while !done(&got) {
@@ -1764,6 +1916,149 @@ mod tests {
         assert_eq!(u16_at(p, 22), 5353);
         assert_eq!(&p[28..], b"pingping");
         srv.join().unwrap();
+    }
+
+    /// Hooks that write down what they see, refuse one port, and give out a read budget.
+    #[derive(Default)]
+    struct Rec {
+        opened: Vec<Flow>,
+        closed: Vec<Flow>,
+        bytes_in: usize,
+        bytes_out: usize,
+        refuse: Option<(u16, Verdict)>,
+        /// None: no limit. Spent by what is read.
+        budget: Option<usize>,
+    }
+
+    impl FlowHooks for Rec {
+        fn on_open(&mut self, flow: &Flow, _now: u64) -> Verdict {
+            if let Some((port, v)) = self.refuse
+                && flow.remote.port() == port
+            {
+                return v;
+            }
+            self.opened.push(*flow);
+            Verdict::Allow
+        }
+        fn read_budget(&mut self, _flow: &Flow, _now: u64) -> usize {
+            self.budget.unwrap_or(usize::MAX)
+        }
+        fn on_bytes(&mut self, _flow: &Flow, dir: Direction, n: usize, _now: u64) {
+            match dir {
+                Direction::Inbound => {
+                    self.bytes_in += n;
+                    if let Some(b) = &mut self.budget {
+                        *b -= n;
+                    }
+                }
+                Direction::Outbound => self.bytes_out += n,
+            }
+        }
+        fn on_close(&mut self, flow: &Flow) {
+            self.closed.push(*flow);
+        }
+        fn wake_in_ms(&self, _now: u64) -> Option<u64> {
+            (self.budget == Some(0)).then_some(50)
+        }
+    }
+
+    fn hooked(rec: Rec) -> Stack<Rec> {
+        Stack::with_hooks(Box::new(|_| true), rec)
+    }
+
+    #[test]
+    fn hooks_reject_or_drop_a_new_flow_before_any_socket() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = server.local_addr().unwrap();
+        let mut s = hooked(Rec { refuse: Some((addr.port(), Verdict::Reject)), ..Rec::default() });
+        let mut app = App::new(40020, addr);
+        app.send(&mut s, SYN, &[2, 4, 0x05, 0xB4], &[]);
+        let r = tcp_of(&turn(&mut s, 0)[0]);
+        assert_eq!(r.flags, RST | ACK, "refused at once, like a closed port");
+        assert_eq!(r.ack, 1001);
+        assert_eq!(s.sessions().0, 0);
+
+        s.hooks_mut().refuse = Some((addr.port(), Verdict::Drop));
+        let mut app = App::new(40021, addr);
+        app.send(&mut s, SYN, &[2, 4, 0x05, 0xB4], &[]);
+        assert!(turn(&mut s, 20).is_empty(), "dropped: no answer at all");
+        assert_eq!(s.sessions().0, 0);
+
+        let me = SocketAddr::new(APP.parse().unwrap(), 5354);
+        s.send(udp_packet(me, addr, b"x"));
+        assert_eq!(s.sessions().1, 0, "no UDP socket either");
+        assert!(s.hooks().opened.is_empty() && s.hooks().closed.is_empty(), "refused flows are never opened");
+    }
+
+    #[test]
+    fn hooks_count_every_byte_and_close_each_flow_once() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = server.local_addr().unwrap();
+        let srv = std::thread::spawn(move || {
+            let (mut c, _) = server.accept().unwrap();
+            let mut buf = [0u8; 5];
+            c.read_exact(&mut buf).unwrap();
+            c.write_all(&buf.repeat(3)).unwrap();
+        });
+        let mut s = hooked(Rec::default());
+        let mut app = App::new(40022, addr);
+        app.connect(&mut s);
+        app.send(&mut s, ACK | PSH, &[], b"hello");
+        let got = until(&mut s, |g| g.iter().any(|p| tcp_of(p).flags & FIN != 0));
+        let fin = tcp_of(got.last().unwrap());
+        srv.join().unwrap();
+        app.ack = fin.seq.wrapping_add(1);
+        app.send(&mut s, ACK | FIN, &[], &[]);
+        turn(&mut s, 0);
+        assert_eq!(s.sessions().0, 0);
+
+        // And a UDP flow, ended by cut_all.
+        let echo = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let to = echo.local_addr().unwrap();
+        let me = SocketAddr::new(APP.parse().unwrap(), 5355);
+        s.send(udp_packet(me, to, b"ping"));
+        let mut b = [0u8; 16];
+        let (n, from) = echo.recv_from(&mut b).unwrap();
+        echo.send_to(&b[..n], from).unwrap();
+        until(&mut s, |g| !g.is_empty());
+        s.cut_all();
+
+        let h = s.hooks();
+        let tcp = Flow { proto: PROTO_TCP, app: app.me, remote: addr };
+        let udp = Flow { proto: PROTO_UDP, app: me, remote: to };
+        assert_eq!(h.opened, [tcp, udp]);
+        assert_eq!(h.closed, [tcp, udp], "one close per flow");
+        assert_eq!(h.bytes_out, 5 + 4);
+        assert_eq!(h.bytes_in, 15 + 4);
+    }
+
+    #[test]
+    fn no_read_budget_leaves_the_servers_data_in_the_socket() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = server.local_addr().unwrap();
+        let srv = std::thread::spawn(move || {
+            let (mut c, _) = server.accept().unwrap();
+            c.write_all(&[9u8; 100_000]).unwrap();
+            c // kept open: the stack must not see an end
+        });
+        let mut s = hooked(Rec { budget: Some(0), ..Rec::default() });
+        let mut app = App::new(40023, addr);
+        app.connect(&mut s);
+        let data = |g: &[Vec<u8>]| g.iter().map(|p| tcp_of(p).data.len()).sum::<usize>();
+        let mut got = Vec::new();
+        for _ in 0..5 {
+            got.extend(turn(&mut s, 20));
+        }
+        assert_eq!(data(&got), 0, "nothing read without a budget");
+        assert!(s.wake_in_ms().is_some_and(|w| w <= 50), "the hooks' wake-up reaches the loop");
+
+        s.hooks_mut().budget = Some(3000);
+        for _ in 0..5 {
+            got.extend(turn(&mut s, 20));
+        }
+        assert_eq!(data(&got), 3000, "exactly the budget, then nothing");
+        assert_eq!(s.hooks().bytes_in, 3000);
+        drop(srv.join().unwrap());
     }
 
     fn dns_query(qtype: u16) -> Vec<u8> {

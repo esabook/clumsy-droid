@@ -1,10 +1,10 @@
 [package]
 name = "clumsy-core"
 version = "0.1.0"
-edition = "2024"
-description = "Spike: Clumsy's packet path (filter, impairment pipeline, TUN loop) in Rust"
-license = "GPL-3.0-only"
-publish = false
+edition.workspace = true
+description = "Clumsy's functions, filter and config on tunnel-core, and the Kotlin interface (UniFFI)"
+license.workspace = true
+publish.workspace = true
 
 [lib]
 crate-type = ["cdylib", "lib"]
@@ -22,15 +22,9 @@ bindgen = ["uniffi/cli"]
 [dependencies]
 # Pinned exactly: the generated Kotlin and this crate must come from the same UniFFI version.
 uniffi = "=0.33.0"
-libc = "0.2"
+libc.workspace = true
+tunnel-core.workspace = true
 
 [dev-dependencies]
+tunnel-core = { workspace = true, features = ["test-util"] }
 serde_json = "1"
-
-[profile.release]
-# Measured on arm64: "z" saves 5 KB and makes checksums 1.7x slower. Speed wins.
-opt-level = 3
-lto = true
-codegen-units = 1
-panic = "abort"
-strip = true

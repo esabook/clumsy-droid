@@ -1,0 +1,24 @@
+# The Rust side of clumsy-droid:
+# - tunnel-core: the tunnel itself (TUN loop, TCP/UDP/ping termination, packet parsing, host
+#   names), with no clumsy logic and no UniFFI, so other apps can build on it
+# - clumsy-core: clumsy's functions, filter and config on top of it, and the Kotlin interface
+[workspace]
+resolver = "3"
+members = ["tunnel-core", "clumsy-core"]
+
+[workspace.package]
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+[workspace.dependencies]
+libc = "0.2"
+tunnel-core = { path = "tunnel-core" }
+
+[profile.release]
+# Measured on arm64: "z" saves 5 KB and makes checksums 1.7x slower. Speed wins.
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

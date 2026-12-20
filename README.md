@@ -25,7 +25,8 @@ proxy or changes to the app under test.
 
 ## The Rust engine (this branch)
 
-On this branch the whole packet path runs in Rust ([`rust/clumsy-core`](rust/clumsy-core)):
+On this branch the whole packet path runs in Rust ([`rust/clumsy-core`](rust/clumsy-core), on the
+generic tunnel in [`rust/tunnel-core`](rust/tunnel-core)):
 the impairments, the userspace TCP/UDP stack and the capture, on one native thread that owns the
 TUN. Kotlin keeps the UI, settings, scenarios and reports, and talks to the engine a few times a
 second; no packet crosses into it. Released APKs (`main`) still use the Kotlin path.

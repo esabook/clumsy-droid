@@ -4,15 +4,20 @@ Clumsy's packet path in Rust. **Since 2026-12-20 it is the app's engine**: `Rust
 hands it the TUN fd, and the Kotlin packet path (TunThread, Pipeline.kt, ConnectionHandler and
 the NIO service) is gone. Started as a spike to learn Rust on real code.
 
+The tunnel itself (the loop, the TCP/UDP/ping termination, packet parsing, host names) is in
+[`../tunnel-core`](../tunnel-core), with no clumsy logic in it, so other apps can build on it.
+This crate is what clumsy does in that tunnel (pipelines, filter, config, the recording, the
+stats) and the interface Kotlin talks to. Both are members of the workspace in `rust/`.
+
 | Rust | Ported from | Kotlin design → Rust design |
 |---|---|---|
-| `packet.rs` | `impair/Packets.kt` | offsets over `&[u8]`; `parse` returns `Option` |
+| `packet.rs` (tunnel-core) | `impair/Packets.kt` | offsets over `&[u8]`; `parse` returns `Option` |
 | `filter.rs` | `impair/Filter.kt` | `sealed interface` → `enum`; exceptions → `Result` |
-| `hosts.rs` | `object Hosts` | global + locks → a struct owned by one thread |
+| `hosts.rs` (tunnel-core) | `object Hosts` | global + locks → a struct owned by one thread |
 | `random.rs` | `java.util.Random` | bit-exact, so a seed replays the same run |
 | `pipeline.rs` | `impair/Pipeline.kt` | thread + lock + wall clock → `submit`/`poll`/`next_deadline` state machine |
-| `engine.rs` | `vpn/TunThread.kt` | 3 threads → 1 thread, `poll(2)` on TUN fd + eventfd + sockets |
-| `net.rs` | `vpn/ConnectionHandler.kt`, `Connection*.kt`, the NIO service | selector thread + locked sessions → sessions owned by the loop, in the same `poll` |
+| `tunnel.rs` (tunnel-core), `engine.rs` | `vpn/TunThread.kt` | 3 threads → 1 thread, `poll(2)` on TUN fd + eventfd + sockets; the loop runs a `Stage`, here clumsy's |
+| `net.rs` (tunnel-core) | `vpn/ConnectionHandler.kt`, `Connection*.kt`, the NIO service | selector thread + locked sessions → sessions owned by the loop, in the same `poll` |
 
 What crosses JNI is control only (`Engine`: `start`, `update`, `set_paused`, `reseed`,
 `set_ipv6_upstream`, `cut_all`, `snapshot`, `stop`, plus `filter_check`/`filter_normalize`),
@@ -54,16 +59,19 @@ toybox `nc` is no good for that, as it quits on POLLHUP with data still unread.
 ## Run
 
 ```sh
-cargo test                                   # unit + end-to-end loop + differential corpus
-cargo run --release --example bench          # per-packet cost; compare with BenchTest.kt
+# in rust/ (the workspace)
+cargo test --workspace                       # unit + end-to-end loop + differential corpus
+cargo run --release -p clumsy-core --example bench   # per-packet cost; compare with BenchTest.kt
+cargo test --release -p clumsy-core --lib -- --ignored --nocapture loop_cpu_per_mb
+                                             # host CPU/MB through the whole loop (compare only)
 
 # Kotlin answers the corpus is checked against (regenerate after changing Filter/Packets):
 CORPUS_OUT=$PWD/rust/clumsy-core/tests/corpus ./gradlew :app:testDebugUnitTest --tests '*RustCorpusTest'
 
-# arm64 library and Kotlin bindings
+# arm64 library and Kotlin bindings (in rust/clumsy-core; the build lands in rust/target)
 cargo ndk -t arm64-v8a build --release
 cargo build --lib && cargo run --features bindgen --bin uniffi-bindgen -- \
-  generate --library target/debug/libclumsy_core.so --language kotlin --out-dir <dir>
+  generate --library ../target/debug/libclumsy_core.so --language kotlin --out-dir <dir>
 ```
 
 Bindings are generated from the debug build: `strip = true` removes the UniFFI metadata.

@@ -1,32 +1,23 @@
-//! Clumsy's packet path in Rust: a spike next to the Kotlin app, not wired into it yet.
+//! Clumsy's packet path in Rust, on [`tunnel_core`]: what clumsy does to the packets, and the
+//! interface Kotlin talks to.
 //!
-//! - [`filter`], [`hosts`], [`packet`]: ports of Filter.kt and Packets.kt
-//! - [`pipeline`]: Pipeline.kt as a clock-driven state machine (no threads, no locks)
-//! - [`net`]: the TCP/UDP/ping termination (ConnectionHandler.kt and the NIO service)
-//! - [`engine`]: one thread that owns the TUN fd, both pipelines and the sockets; Kotlin only
-//!   hands over the fd and then talks to it a few times a second (config, pause, stats)
+//! - [`filter`]: port of Filter.kt; [`pipeline`]: Pipeline.kt as a clock-driven state machine
+//!   (no threads, no locks); [`config`], [`random`]: the settings and Java's RNG
+//! - [`engine`]: the [`engine::Engine`] Kotlin drives, and the stage it runs in tunnel-core's
+//!   loop. Kotlin only hands over the fd and then talks to it a few times a second
+//! - [`hosts`], [`net`], [`packet`]: tunnel-core's, re-exported under their old paths
 //!
 //! What crosses JNI is in this file and [`engine::Engine`]; nothing per packet does.
 
 pub mod config;
 pub mod engine;
 pub mod filter;
-pub mod hosts;
-pub mod net;
-pub mod packet;
 pub mod pipeline;
 pub mod random;
 
-uniffi::setup_scaffolding!();
+pub use tunnel_core::{hosts, net, packet, Direction};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[repr(u8)]
-pub enum Direction {
-    /// From the network to the app (written to the TUN).
-    Inbound = 0,
-    /// From the app to the network (read from the TUN).
-    Outbound = 1,
-}
+uniffi::setup_scaffolding!();
 
 /// `None` when `text` is blank or a valid filter, else why it is not.
 #[uniffi::export]

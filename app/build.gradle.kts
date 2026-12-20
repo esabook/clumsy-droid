@@ -98,10 +98,11 @@ android {
     }
 }
 
-// ---- The Rust engine: the packet path (rust/clumsy-core) ----
+// ---- The Rust engine: the packet path (rust/: tunnel-core under clumsy-core) ----
 // Needs cargo, cargo-ndk and the Rust targets for rustAbis (rustup target add ...).
 
-val rustCrate = rootProject.file("rust/clumsy-core")
+val rustWorkspace = rootProject.file("rust")
+val rustCrate = File(rustWorkspace, "clumsy-core")
 
 /** Builds libclumsy_core.so for each ABI into outDir/<abi>/ (release: the loop must be fast in debug builds too). */
 abstract class CargoNdk @Inject constructor(private val exec: ExecOperations) : DefaultTask() {
@@ -129,6 +130,8 @@ abstract class CargoNdk @Inject constructor(private val exec: ExecOperations) : 
 abstract class UniffiBindings @Inject constructor(private val exec: ExecOperations) : DefaultTask() {
     @get:InputFiles @get:PathSensitive(PathSensitivity.RELATIVE) abstract val sources: ConfigurableFileCollection
     @get:Internal abstract val crate: DirectoryProperty
+    /** The workspace's target directory, where the host build lands. */
+    @get:Internal abstract val targetDir: DirectoryProperty
     @get:OutputDirectory abstract val outDir: DirectoryProperty
 
     @TaskAction
@@ -136,7 +139,7 @@ abstract class UniffiBindings @Inject constructor(private val exec: ExecOperatio
         val dir = crate.get().asFile
         outDir.get().asFile.deleteRecursively()
         exec.exec { workingDir = dir; commandLine("cargo", "build", "--lib") }
-        val lib = File(dir, "target/debug/" + System.mapLibraryName("clumsy_core"))
+        val lib = File(targetDir.get().asFile, "debug/" + System.mapLibraryName("clumsy_core"))
         exec.exec {
             workingDir = dir
             commandLine("cargo", "run", "--features", "bindgen", "--bin", "uniffi-bindgen", "--",
@@ -147,8 +150,9 @@ abstract class UniffiBindings @Inject constructor(private val exec: ExecOperatio
 }
 
 fun rustSources() = files(
-    File(rustCrate, "src"), File(rustCrate, "Cargo.toml"), File(rustCrate, "Cargo.lock"),
-    File(rustCrate, "uniffi-bindgen.rs"),
+    File(rustWorkspace, "Cargo.toml"), File(rustWorkspace, "Cargo.lock"),
+    File(rustWorkspace, "tunnel-core/src"), File(rustWorkspace, "tunnel-core/Cargo.toml"),
+    File(rustCrate, "src"), File(rustCrate, "Cargo.toml"), File(rustCrate, "uniffi-bindgen.rs"),
 )
 
 val cargoNdk = tasks.register<CargoNdk>("cargoNdk") {
@@ -162,6 +166,7 @@ val cargoNdk = tasks.register<CargoNdk>("cargoNdk") {
 val uniffiBindings = tasks.register<UniffiBindings>("uniffiBindings") {
     sources.from(rustSources())
     crate.set(rustCrate)
+    targetDir.set(File(rustWorkspace, "target"))
     outDir.set(layout.buildDirectory.dir("generated/uniffi/kotlin"))
 }
 
