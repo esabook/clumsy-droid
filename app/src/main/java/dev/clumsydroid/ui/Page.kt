@@ -45,7 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /** The screens besides the main one. The floating panel shows them inside itself. */
-enum class Page { MAIN, TARGET, FILTER, NETWORK, CAPTURES }
+enum class Page { MAIN, TARGET, FILTER, NETWORK, CAPTURES, ABOUT }
 
 /**
  * Frame of a sub-page: a BACK key, the title and optional keys, then scrolling content.

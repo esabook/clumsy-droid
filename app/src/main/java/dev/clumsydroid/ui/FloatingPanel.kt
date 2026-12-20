@@ -206,7 +206,7 @@ private fun PanelContent(
             Page.FILTER -> FilterPage(cfg.filter, { onConfig(cfg.copy(filter = it)); back() }, back, embedded = true)
             Page.NETWORK -> NetworkPage(cfg, onConfig, back, embedded = true)
             Page.CAPTURES -> CapturesPage(back, embedded = true)
-            Page.MAIN, Page.TARGET -> {
+            Page.MAIN, Page.TARGET, Page.ABOUT -> {
                 FilterField(cfg, onConfig, onPresets = { page = Page.FILTER }, label = null)
                 CaptureRow(running) { page = Page.CAPTURES }
                 HorizontalDivider(color = Hw.Divider, thickness = 1.dp)

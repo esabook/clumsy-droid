@@ -241,6 +241,8 @@ enum class HwIcon {
     // Lucide outlines (24 units): one per function, plus the row controls.
     TIMER, BAN, GAUGE, COPY, SHUFFLE, ZAP, ROTATE, ACTIVITY, INFO, CHEVRON_DOWN, CHEVRON_UP, CHECK,
     ARROW_DOWN, ARROW_UP, ARROW_UP_DOWN, EXPAND, EXTERNAL_LINK, CIRCLE_HELP,
+    // The About & help page.
+    BOOK, FUNNEL, TERMINAL, DOWNLOAD, GITHUB, BUG, SHIELD, SCALE, CHEVRON_RIGHT,
 }
 
 private fun svgPaths(vararg d: String) = d.map { androidx.compose.ui.graphics.vector.PathParser().parsePathString(it).toPath() }
@@ -283,6 +285,22 @@ private val LUCIDE by lazy {
             "M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3", "M12 17h.01"),
         HwIcon.EXPAND to svgPaths("M15 3h6v6", "M9 21H3v-6", "M21 3l-7 7", "M3 21l7-7"),
         HwIcon.ARROW_UP_DOWN to svgPaths("M21 16l-4 4-4-4", "M17 20V4", "M3 8l4-4 4 4", "M7 4v16"),
+        HwIcon.BOOK to svgPaths("M12 7v14",
+            "M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"),
+        HwIcon.FUNNEL to svgPaths("M10 20a1 1 0 0 0 .553.895l2 1A1 1 0 0 0 14 21v-7a2 2 0 0 1 .517-1.341L21.74 4.67A1 1 0 0 0 21 3H3a1 1 0 0 0-.742 1.67l7.225 7.989A2 2 0 0 1 10 14z"),
+        HwIcon.TERMINAL to svgPaths("M4 17l6-6-6-6", "M12 19h8"),
+        HwIcon.DOWNLOAD to svgPaths("M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4", "M7 10l5 5 5-5", "M12 15V3"),
+        HwIcon.GITHUB to svgPaths(
+            "M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.403 5.403 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4",
+            "M9 18c-4.51 2-5-2-7-2"),
+        HwIcon.BUG to svgPaths("M8 2l1.88 1.88", "M14.12 3.88L16 2", "M9 7.13v-1a3.003 3.003 0 1 1 6 0v1",
+            "M12 20c-3.3 0-6-2.7-6-6v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3c0 3.3-2.7 6-6 6", "M12 20v-9",
+            "M6.53 9C4.6 8.8 3 7.1 3 5", "M6 13H2", "M3 21c0-2.1 1.7-3.9 3.8-4", "M20.97 5c0 2.1-1.6 3.8-3.5 4",
+            "M22 13h-4", "M17.2 17c2.1.1 3.8 1.9 3.8 4"),
+        HwIcon.SHIELD to svgPaths("M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"),
+        HwIcon.SCALE to svgPaths("M16 16l3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1z",
+            "M2 16l3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1z", "M7 21h10", "M12 3v18", "M3 7h2c2 0 5-1 7-2 2 1 5 2 7 2h2"),
+        HwIcon.CHEVRON_RIGHT to svgPaths("M9 18l6-6-6-6"),
     )
 }
 
@@ -330,7 +348,9 @@ fun HwGlyph(icon: HwIcon, color: Color, size: Dp = 12.dp) {
             }
             HwIcon.TIMER, HwIcon.BAN, HwIcon.GAUGE, HwIcon.COPY, HwIcon.SHUFFLE, HwIcon.ZAP, HwIcon.ROTATE,
             HwIcon.ACTIVITY, HwIcon.INFO, HwIcon.EXTERNAL_LINK, HwIcon.CIRCLE_HELP, HwIcon.CHEVRON_DOWN, HwIcon.CHEVRON_UP, HwIcon.CHECK,
-            HwIcon.ARROW_DOWN, HwIcon.ARROW_UP, HwIcon.ARROW_UP_DOWN, HwIcon.EXPAND -> {
+            HwIcon.ARROW_DOWN, HwIcon.ARROW_UP, HwIcon.ARROW_UP_DOWN, HwIcon.EXPAND,
+            HwIcon.BOOK, HwIcon.FUNNEL, HwIcon.TERMINAL, HwIcon.DOWNLOAD, HwIcon.GITHUB, HwIcon.BUG,
+            HwIcon.SHIELD, HwIcon.SCALE, HwIcon.CHEVRON_RIGHT -> {
                 val k = w / 24f
                 scale(k, k, pivot = Offset.Zero) {
                     val heavy = icon == HwIcon.CHECK || icon == HwIcon.ARROW_DOWN || icon == HwIcon.ARROW_UP || icon == HwIcon.ARROW_UP_DOWN
