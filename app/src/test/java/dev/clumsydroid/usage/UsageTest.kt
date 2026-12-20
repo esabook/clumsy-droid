@@ -74,6 +74,8 @@ class UsageTest {
         Usage.packet(packet(6, 443, 50000, size = 1500), Direction.INBOUND)   // web in: the source port counts
         Usage.packet(packet(17, 40000, 443), Direction.OUTBOUND)              // QUIC
         Usage.packet(packet(6, 40000, 587), Direction.OUTBOUND)               // email
+        // the engine's counts, per kind in Kind order: one more web packet, two pings
+        Usage.traffic(longArrayOf(1, 40, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 168))
         Usage.config(NetProfiles.byKey("3g")!!.apply(ClumsyConfig()).copy(filter = "tcp"))
         Usage.config(ClumsyConfig().with(Fn.TAMPER, FnSwitch(enabled = true)))
         SavedScenarios.put("My secret project", "4g:10")
@@ -89,8 +91,10 @@ class UsageTest {
         assertFalse(s.getBoolean("all_apps"))
         assertEquals("com.shop", s.getJSONArray("targets").getString(0))
         val t = s.getJSONObject("traffic")
-        assertEquals(2, t.getJSONObject("web").getLong("packets"))
-        assertEquals(1600, t.getJSONObject("web").getLong("bytes"))
+        assertEquals(3, t.getJSONObject("web").getLong("packets"))
+        assertEquals(1640, t.getJSONObject("web").getLong("bytes"))
+        assertEquals(2, t.getJSONObject("icmp").getLong("packets"))
+        assertEquals(168, t.getJSONObject("icmp").getLong("bytes"))
         assertEquals(1, t.getJSONObject("quic").getLong("packets"))
         assertEquals(1, t.getJSONObject("email").getLong("packets"))
         assertFalse(t.has("dns"))

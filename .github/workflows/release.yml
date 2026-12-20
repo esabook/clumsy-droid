@@ -22,7 +22,19 @@ jobs:
 
       - uses: android-actions/setup-android@v3
         with:
-          packages: platforms;android-37.0
+          packages: platforms;android-37.0 ndk;28.2.13676358
+
+      # The engine (rust/clumsy-core) is built by Gradle through cargo-ndk.
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust/clumsy-core
+
+      - name: cargo-ndk
+        run: cargo install cargo-ndk --locked
 
       - uses: gradle/actions/setup-gradle@v4
 
@@ -47,7 +59,9 @@ jobs:
           # Opt-in usage data server (server/README.md); empty secrets build without it.
           CLUMSY_USAGE_URL: ${{ secrets.CLUMSY_USAGE_URL }}
           CLUMSY_USAGE_TOKEN: ${{ secrets.CLUMSY_USAGE_TOKEN }}
-        run: ./gradlew --no-daemon testDebugUnitTest assembleRelease
+        run: |
+          (cd rust/clumsy-core && cargo test --locked)
+          ./gradlew --no-daemon testDebugUnitTest assembleRelease
 
       - name: Publish
         env:

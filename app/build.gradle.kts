@@ -109,6 +109,8 @@ abstract class CargoNdk @Inject constructor(private val exec: ExecOperations) : 
     @get:Input abstract val abis: ListProperty<String>
     @get:Internal abstract val crate: DirectoryProperty
     @get:Internal abstract val ndk: DirectoryProperty
+    /** The NDK in use (its directory is named after the version): a new one rebuilds. */
+    @get:Input val ndkName: String get() = ndk.get().asFile.name
     @get:OutputDirectory abstract val outDir: DirectoryProperty
 
     @TaskAction

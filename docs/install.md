@@ -14,11 +14,18 @@ Or build it yourself:
 ```sh
 ./gradlew assembleDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk
-./gradlew testDebugUnitTest   # unit tests: pipeline, filter, control parser, IPv4/IPv6 packets, scenarios
+./gradlew testDebugUnitTest   # unit tests: filter, control parser, report, scenarios
+(cd rust/clumsy-core && cargo test)   # the engine: pipeline, TCP/UDP stack, IPv4/IPv6 packets
 ANDROID_SERIAL=emulator-5554 ./gradlew connectedDebugAndroidTest   # UI tests on one device or emulator
 ```
 
-Needs Android SDK 37 (compileSdk) and JDK 17+; minSdk is 26.
+Needs Android SDK 37 (compileSdk), NDK 28.2.13676358, JDK 17+ and Rust (stable) with
+[cargo-ndk](https://github.com/bbqsrc/cargo-ndk) and the Android targets; minSdk is 26:
+
+```sh
+rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+cargo install cargo-ndk
+```
 
 Release builds (`./gradlew assembleRelease`) are signed with the key named in `keystore.properties`
 at the repo root (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`). That file and the

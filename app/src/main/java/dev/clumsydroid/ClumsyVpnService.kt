@@ -41,11 +41,11 @@ import java.net.Inet4Address
 import java.net.Inet6Address
 
 /**
- * The tunnel. All IPv4 and IPv6 traffic of the target app (or of every app but this one) enters
- * the userspace stack through the impairment pipelines.
+ * The tunnel. All IPv4 and IPv6 traffic of the target app (or of every app but this one) goes
+ * through the Rust engine ([RustTunnel]): the impairments, then its own TCP/UDP sockets.
  *
  * When the network under the tunnel has no IPv6, IPv6 is still routed in, and dropped, so it
- * cannot bypass the impairments; AAAA lookups then get empty answers (see ConnectionHandler), so
+ * cannot bypass the impairments; AAAA lookups then get empty answers (see net.rs in rust/clumsy-core), so
  * apps go straight to IPv4. That needs a DNS server reachable over IPv4: if the network has
  * neither IPv6 nor one, IPv6 is left outside the tunnel instead. The check follows the network
  * as it changes (Wi-Fi to mobile and back).
@@ -133,6 +133,7 @@ class ClumsyVpnService : VpnService() {
     private var pillJob: kotlinx.coroutines.Job? = null
 
     private var tun: ParcelFileDescriptor? = null
+    @Volatile
     private var thread: RustTunnel? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -315,6 +316,11 @@ class ClumsyVpnService : VpnService() {
     }
 
     private fun stopTunnel(keepCapture: Boolean = false) {
+        // The engine first: its last counts go into the report and the usage summary. It also
+        // flushes and closes a recording's file; with keepCapture the next engine appends.
+        tunnel = null
+        thread?.shutdown()
+        thread = null
         Report.stop()?.let { if (Settings.saveReports.value) ReportFiles.saveAsync(filesDir, it) }
         Usage.stop(usageMeta())?.let { summary ->
             val dir = filesDir
@@ -325,9 +331,6 @@ class ClumsyVpnService : VpnService() {
         if (!keepCapture) Capture.stop()
         pillJob?.cancel(); pillJob = null
         pill.hide()
-        tunnel = null
-        thread?.shutdown()
-        thread = null
         try {
             tun?.close()
         } catch (_: Exception) {

@@ -101,7 +101,8 @@ object Usage {
         } else null
     }
 
-    /** Counts one packet; [data] is the IP packet. Cheap: two header reads. */
+    /** Counts one packet; [data] is the IP packet. The engine counts the same way (traffic_kind in
+     *  rust/clumsy-core/src/engine.rs) and hands its counts to [traffic]; this stays as the reference. */
     fun packet(data: ByteArray, dir: Direction) {
         val s = session ?: return
         if (data.size < 20) return
@@ -123,6 +124,14 @@ object Usage {
         val k = kindOf(proto, port).ordinal
         s.traffic.incrementAndGet(k * 2)
         s.traffic.addAndGet(k * 2 + 1, data.size.toLong())
+    }
+
+    /** Adds counts per kind from the engine: (packets, bytes) for each [Kind], in order. */
+    fun traffic(counts: LongArray) {
+        val s = session ?: return
+        for (i in 0 until minOf(counts.size, 2 * Kind.entries.size)) {
+            if (counts[i] != 0L) s.traffic.addAndGet(i, counts[i])
+        }
     }
 
     /** Notes the functions, preset and options in force; called whenever the config changes. */

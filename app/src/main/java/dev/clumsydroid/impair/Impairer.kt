@@ -27,7 +27,10 @@ object Impairer {
     @Volatile
     var override: ClumsyConfig? = null
 
-    /** What the pipelines apply: nothing while paused, else a scenario step, else the config. */
+    /**
+     * What applies: nothing while paused, else a scenario step, else the config. RustTunnel
+     * hands the engine the same three things separately (pause is its own switch there).
+     */
     val effective: ClumsyConfig
         get() = if (_paused.value) allOff else override ?: _config.value
 
