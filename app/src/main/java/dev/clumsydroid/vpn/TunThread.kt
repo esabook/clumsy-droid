@@ -33,7 +33,9 @@ class TunThread(tun: ParcelFileDescriptor) : Thread("clumsy-tun") {
     private val writer = ClientPacketWriter(inbound)
     private val nio = SocketNIODataService(writer, inbound)
     private val nioThread = Thread(nio, "clumsy-nio")
-    private val handler = ConnectionHandler(ConnectionManager.instance, nio, writer)
+    private val handler = ConnectionHandler(ConnectionManager.instance, nio, writer).also { h ->
+        nio.setMaintenance { h.sweep() }
+    }
     private val outbound = Pipeline(Direction.OUTBOUND, "out") { handler.handlePacket(ByteBuffer.wrap(it)) }
 
     override fun run() {

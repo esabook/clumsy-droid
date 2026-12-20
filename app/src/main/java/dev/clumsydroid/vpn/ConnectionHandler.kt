@@ -7,7 +7,11 @@
  *  - pure ACKs no longer move the receive sequence;
  *  - RST is handled before any other flag, and aborts the upstream socket with an RST too;
  *  - IPv6 as well as IPv4; when the network has no IPv6, IPv6 packets are dropped and DNS
- *    AAAA queries are answered empty, so apps go straight to IPv4.
+ *    AAAA queries are answered empty, so apps go straight to IPv4;
+ *  - half-close: a FIN from the app shuts down only the upstream socket's sending side, and
+ *    the server's answer still comes back; the session ends when both sides have closed;
+ *  - ended sessions are remembered for a while (TIME-WAIT) and their late segments ignored,
+ *    not answered with an RST; idle sessions are closed (sweep); IPv4 fragments are dropped.
  */
 package dev.clumsydroid.vpn
 
@@ -61,6 +65,43 @@ class ConnectionHandler(
 
         /** Signed distance between two 32-bit TCP sequence numbers, wrap-around safe. */
         fun seqDiff(a: Long, b: Long): Int = (a - b).toInt()
+
+        const val TIME_WAIT_MS = 60_000L
+        const val UDP_IDLE_MS = 120_000L
+        const val DNS_IDLE_MS = 10_000L
+        /** A closing TCP session (one side has sent its FIN) with no traffic for this long. */
+        const val CLOSING_IDLE_MS = 120_000L
+        /** An open TCP session with no traffic either way for this long (Linux keepalive's
+         *  default): the app may have gone with its RST really dropped on the way out. */
+        const val OPEN_IDLE_MS = 2 * 3600 * 1000L
+    }
+
+    /**
+     * Closes idle sessions (UDP sockets are otherwise kept until the tunnel stops: one per DNS
+     * query port) and forgets old ended ones. Run by the NIO thread about once a second.
+     */
+    fun sweep(now: Long = System.currentTimeMillis()) {
+        manager.expireClosed(now, TIME_WAIT_MS)
+        for (session in manager.connections()) {
+            synchronized(session) {
+                val idle = now - session.lastSeen
+                val tcp = session.protocol == Protocol.TCP
+                val limit = when {
+                    !tcp -> if (session.destinationPort == 53) DNS_IDLE_MS else UDP_IDLE_MS
+                    session.clientFin || session.serverFin -> CLOSING_IDLE_MS
+                    else -> OPEN_IDLE_MS
+                }
+                if (idle < limit) return@synchronized
+                val ip = session.lastIpHeader
+                val th = session.lastTcpHeader
+                if (tcp && !session.clientFin && ip != null && th != null) {
+                    writer.write(TCPPacketFactory.createRstTo(ip, th, session.sendNext, session.recSequence))
+                }
+                session.isAbortingConnection = true
+                session.cancelKey()
+                manager.closeConnection(session)
+            }
+        }
     }
 
     /** Whether the network under the tunnel has IPv6; see ClumsyVpnService. */
@@ -79,6 +120,7 @@ class ConnectionHandler(
         stream.rewind()
         // Malformed packets, IPv6 fragments and IPsec return null and are dropped.
         val ipHeader = IPPacketFactory.createIPHeader(stream) ?: return
+        if (ipHeader.isFragment) return
         if (ipHeader.isV6 && !ipv6Allowed && !isDnsOverIpv6(stream, ipHeader)) return
         when (ipHeader.protocol) {
             6 -> handleTCPPacket(stream, ipHeader)
@@ -194,7 +236,7 @@ class ConnectionHandler(
         val connection = manager.getConnectionByKey(key)
         if (connection == null) {
             if (tcpHeader.isFIN()) sendLastAck(ip4Header, tcpHeader)
-            else sendRstPacket(ip4Header, tcpHeader, dataLength)
+            else if (!manager.wasClosedRecently(key)) sendRstPacket(ip4Header, tcpHeader, dataLength)
             return
         }
 
@@ -233,8 +275,26 @@ class ConnectionHandler(
 
             if (tcpHeader.isPSH()) {
                 pushDataToDestination(connection, tcpHeader)
-            } else if (tcpHeader.isFIN()) {
-                ackFinAck(ip4Header, tcpHeader, connection)
+            }
+            if (tcpHeader.isFIN()) {
+                val inOrder = seqDiff(tcpHeader.sequenceNumber + dataLength, connection.recSequence) == 0
+                when {
+                    // Its FIN again (our ACK was lost or is late): ACK it again.
+                    connection.clientFin -> resendAck(connection)
+                    // Data before it is missing: the ACK above asks for that first.
+                    !inOrder -> {}
+                    // Nothing was ever sent upstream, so there is no connection to half-close.
+                    !connection.isInitConnect -> ackFinAck(ip4Header, tcpHeader, connection)
+                    else -> {
+                        // Half-close: ACK the FIN, shut down upstream sending once the app's data
+                        // is written, and keep carrying the server's answer.
+                        connection.recSequence += 1
+                        connection.clientFin = true
+                        resendAck(connection)
+                        if (connection.hasDataToSend()) pushDataToDestination(connection, tcpHeader)
+                        connection.afterClientData()
+                    }
+                }
             }
             if (!connection.isAbortingConnection) manager.keepSessionAlive(connection)
         }

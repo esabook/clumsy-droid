@@ -28,6 +28,15 @@ class ConnectionManager private constructor() : CloseableConnection {
 
     private val table: ConcurrentMap<String, Connection> = ConcurrentHashMap()
 
+    /**
+     * TCP sessions that ended, by key, with when (TIME-WAIT): their late segments (an ACK of our
+     * FIN, a retransmission held back by lag) are ignored. An RST to them could make the app
+     * throw away data it has received but not read yet.
+     */
+    private val closed: ConcurrentMap<String, Long> = ConcurrentHashMap()
+
+    fun wasClosedRecently(key: String): Boolean = closed.containsKey(key)
+
     override fun closeConnection(connection: Connection) {
         closeConnection(
             connection.protocol, connection.destinationIp, connection.destinationPort,
@@ -38,11 +47,17 @@ class ConnectionManager private constructor() : CloseableConnection {
     fun closeConnection(protocol: Protocol, ip: InetAddress, port: Int, srcIp: InetAddress, srcPort: Int) {
         val key = Connection.getConnectionKey(protocol, ip, port, srcIp, srcPort)
         val connection = table.remove(key) ?: return
+        if (protocol == Protocol.TCP) closed[key] = System.currentTimeMillis()
         try {
             connection.channel?.close()
         } catch (e: IOException) {
             Log.w(TAG, "close $key", e)
         }
+    }
+
+    /** Forgets ended sessions older than [timeWaitMs]. */
+    fun expireClosed(now: Long, timeWaitMs: Long) {
+        closed.entries.removeIf { now - it.value >= timeWaitMs }
     }
 
     fun getConnection(protocol: Protocol, ip: InetAddress, port: Int, srcIp: InetAddress, srcPort: Int): Connection? =
@@ -92,6 +107,7 @@ class ConnectionManager private constructor() : CloseableConnection {
     fun connections(): List<Connection> = ArrayList(table.values)
 
     fun closeAll() {
+        closed.clear()
         for (key in ArrayList(table.keys)) {
             val connection = table.remove(key) ?: continue
             connection.isAbortingConnection = true
@@ -103,11 +119,11 @@ class ConnectionManager private constructor() : CloseableConnection {
         }
     }
 
+    /**
+     * Notes traffic on a live session. It used to put the session back in the table as well,
+     * which brought back one that had just ended (closed socket and all).
+     */
     fun keepSessionAlive(connection: Connection) {
-        val key = Connection.getConnectionKey(
-            connection.protocol, connection.destinationIp, connection.destinationPort,
-            connection.sourceIp, connection.sourcePort
-        )
-        table[key] = connection
+        connection.lastSeen = System.currentTimeMillis()
     }
 }

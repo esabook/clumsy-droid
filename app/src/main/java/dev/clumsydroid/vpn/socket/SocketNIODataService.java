@@ -42,6 +42,16 @@ public class SocketNIODataService implements Runnable {
 
 	private volatile boolean shutdown = false;
 
+	/** Run about once a second on this thread (ConnectionHandler.sweep). */
+	private volatile Runnable maintenance;
+	private long lastMaintenance = 0;
+
+	public void setMaintenance(Runnable task) {
+		maintenance = task;
+	}
+
+	private static final long MAINTENANCE_MS = 1000;
+
 	
 	public SocketNIODataService(ClientPacketWriter clientPacketWriter, Pipeline inbound) throws IOException {
 		reader = new SocketChannelReader(clientPacketWriter);
@@ -127,12 +137,14 @@ public class SocketNIODataService implements Runnable {
 		while(!shutdown){
 			// Release the inbound packets that are due; sleep until the next one at most.
 			long wait = inbound.drain();
+			// Wake at least once a second for the maintenance.
+			if (wait < 0 || wait > MAINTENANCE_MS) wait = MAINTENANCE_MS;
 			try {
 				nioSelectionLock.lockInterruptibly();
 				if (wait == 0) {
 					selector.selectNow();
 				} else {
-					selector.select(Math.max(wait, 0)); // 0: until woken
+					selector.select(wait);
 				}
 			} catch (IOException e) {
 				Log.e(TAG,"Error in Selector.select(): " + e.getMessage());
@@ -152,6 +164,17 @@ public class SocketNIODataService implements Runnable {
 
 			if (shutdown) {
 				break;
+			}
+
+			long now = System.currentTimeMillis();
+			Runnable task = maintenance;
+			if (task != null && now - lastMaintenance >= MAINTENANCE_MS) {
+				lastMaintenance = now;
+				try {
+					task.run();
+				} catch (RuntimeException e) {
+					Log.w(TAG, "maintenance failed", e);
+				}
 			}
 
 			// A lock here makes it possible to reliably grab the selection lock above
@@ -229,7 +252,7 @@ public class SocketNIODataService implements Runnable {
 	private void processConnectedSelection(SelectionKey key, Connection connection) {
 		// Whilst connected, we always want READ and not CONNECT events
 		connection.unsubscribeKey(SelectionKey.OP_CONNECT);
-		connection.subscribeKey(SelectionKey.OP_READ);
+		if (!connection.getServerFin()) connection.subscribeKey(SelectionKey.OP_READ);
 		processSelectorRead(key, connection);
 		processPendingWrite(key, connection);
 	}

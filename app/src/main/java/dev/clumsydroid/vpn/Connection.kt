@@ -79,6 +79,40 @@ class Connection(
     //indicate that vpn client has sent FIN flag and it has been acked
     var isAckedToFin = false
 
+    /** Last traffic either way (ms); idle sessions are closed by ConnectionHandler.sweep. */
+    @Volatile
+    var lastSeen = System.currentTimeMillis()
+
+    /** The app sent its FIN and we acknowledged it: upstream gets a shutdown once written. */
+    var clientFin = false
+
+    /** The server closed its side and the app got our FIN. */
+    var serverFin = false
+
+    private var upShut = false
+
+    /**
+     * After the app's FIN: shuts the upstream socket's sending side once everything the app
+     * sent is written (half-close), and ends the session when the server has closed too.
+     * Call with the session locked.
+     */
+    fun afterClientData() {
+        if (!clientFin || hasDataToSend()) return
+        val ch = channel as? java.nio.channels.SocketChannel
+        if (!upShut && ch != null && ch.isConnected) {
+            upShut = true
+            try {
+                ch.shutdownOutput()
+            } catch (e: IOException) {
+                Log.w("Connection", "shutdownOutput $this", e)
+            }
+        }
+        if (serverFin) {
+            cancelKey()
+            closeConnection()
+        }
+    }
+
     companion object {
         fun getConnectionKey(
             protocol: Protocol, destIp: InetAddress, destPort: Int, sourceIp: InetAddress, sourcePort: Int

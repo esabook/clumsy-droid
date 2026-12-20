@@ -243,10 +243,12 @@ object TCPPacketFactory {
     }
 
     fun createFinData(
-        ip: IPHeader, tcp: TCPHeader, ackNumber: Long, seqNumber: Long,
+        ipHeader: IPHeader, tcpHeader: TCPHeader, ackNumber: Long, seqNumber: Long,
         timeSender: Int, timeReplyTo: Int
     ): ByteArray {
-        //将IP从源翻转到目标
+        // Copies: these are the session's last headers, which it keeps using after its FIN.
+        val ip = ipHeader.copy()
+        val tcp = tcpHeader.copy()
         flipIp(ip, tcp)
 
         tcp.ackNumber = ackNumber

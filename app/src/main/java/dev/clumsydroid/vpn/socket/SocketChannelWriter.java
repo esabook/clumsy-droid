@@ -91,6 +91,7 @@ public class SocketChannelWriter {
 	private void writeTCP(Connection connection) {
 		try {
 			writePendingData(connection);
+			connection.afterClientData();
 		} catch (NotYetConnectedException ex) {
 			Log.e(TAG,"failed to write to unconnected socket: " + ex.getMessage());
 		} catch (IOException e) {

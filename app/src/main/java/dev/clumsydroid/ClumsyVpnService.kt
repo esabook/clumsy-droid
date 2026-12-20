@@ -313,6 +313,11 @@ class ClumsyVpnService : VpnService(), ProtectSocket {
     }
 
     private fun stopTunnel(keepCapture: Boolean = false) {
+        // The tunnel first: its pipelines hand over their last counts (batched every 100 ms)
+        // as they stop, so they are in the report and the usage summary.
+        tunnel = null
+        thread?.stopThread()
+        thread = null
         Report.stop()?.let { if (Settings.saveReports.value) ReportFiles.saveAsync(filesDir, it) }
         Usage.stop(usageMeta())?.let { summary ->
             val dir = filesDir
@@ -323,9 +328,6 @@ class ClumsyVpnService : VpnService(), ProtectSocket {
         if (!keepCapture) Capture.stop()
         pillJob?.cancel(); pillJob = null
         pill.hide()
-        tunnel = null
-        thread?.stopThread()
-        thread = null
         try {
             tun?.close()
         } catch (_: Exception) {

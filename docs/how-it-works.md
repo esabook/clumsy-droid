@@ -32,4 +32,3 @@ app ◄── TUN ◄── Inbound pipeline  ◄──┘
 - UDP: one socket per destination. Client-server games and QUIC work; P2P/NAT hole punching and
   fragmented datagrams (larger than the 1500 MTU) are not supported yet.
 - An RST injected inbound does not close the upstream socket (it stays until the server closes it).
-- Inherited from ProxyPin: a FIN from the app closes the upstream socket at once (no half-close).

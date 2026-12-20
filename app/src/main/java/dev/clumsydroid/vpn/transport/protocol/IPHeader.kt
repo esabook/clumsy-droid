@@ -26,6 +26,9 @@ class IPHeader(
     var destinationIP: ByteArray,
     private var flowLabel: Int = 0,        // IPv6 only
 ) {
+    /** An IPv4 fragment: only the first has the ports, and nothing here reassembles them. */
+    val isFragment: Boolean get() = ipVersion == 4 && (fragmentOffset != 0 || flags and 0x20 != 0)
+
     val isV6 get() = ipVersion == 6
 
     val source: InetAddress get() = InetAddress.getByAddress(sourceIP)

@@ -49,8 +49,13 @@ class SocketChannelReader {
             return;
         }
 
-        // Resubscribe to reads, so that we're triggered again if more data arrives later.
-        connection.subscribeKey(SelectionKey.OP_READ);
+        // Resubscribe to reads, so that we're triggered again if more data arrives later;
+        // not after the end of the stream (it would fire at once, for ever).
+        if (connection.getServerFin()) {
+            connection.unsubscribeKey(SelectionKey.OP_READ);
+        } else {
+            connection.subscribeKey(SelectionKey.OP_READ);
+        }
 
         if (connection.isAbortingConnection()) {
             Log.d(TAG, "removing aborted connection -> " + connection);
@@ -88,17 +93,24 @@ class SocketChannelReader {
         buffer.clear();
         int len;
 
+        if (connection.getServerFin()) {
+            return;
+        }
         try {
             do {
                 len = channel.read(buffer);
                 if (len > 0) { //-1 mean it reach the end of stream
+                    connection.setLastSeen(System.currentTimeMillis());
                     sendToRequester(buffer, len, connection);
                     buffer.clear();
                 } else if (len == -1) {
-//					Log.d(TAG,"End of data from remote server, will send FIN to client");
+                    // The server is done sending. The app may still be (half-close): the
+                    // session stays until it closes too, then afterClientData ends it.
                     Log.d(TAG, "send FIN to: " + connection);
                     sendFin(connection);
-                    connection.setAbortingConnection(true);
+                    connection.setSendNext(connection.getSendNext() + 1);
+                    connection.setServerFin(true);
+                    connection.afterClientData();
                 }
             } while (len > 0);
         } catch (NotYetConnectedException e) {
@@ -189,6 +201,7 @@ class SocketChannelReader {
                     //create UDP packet
                     byte[] data = new byte[len];
                     System.arraycopy(buffer.array(), 0, data, 0, len);
+                    connection.setLastSeen(System.currentTimeMillis());
                     byte[] packetData = UDPPacketFactory.createResponsePacket(
                             connection.getLastIpHeader(), connection.getLastUdpHeader(), data);
 

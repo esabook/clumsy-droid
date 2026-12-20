@@ -32,4 +32,3 @@ app ◄── TUN ◄── pipeline Inbound  ◄──┘
 - UDP: satu socket per tujuan. Game client-server dan QUIC jalan; P2P/NAT hole-punching dan datagram
   yang terfragmentasi (lebih besar dari MTU 1500) belum didukung.
 - RST yang disuntikkan ke arah inbound tidak menutup socket upstream (dibiarkan sampai server menutupnya).
-- Kebiasaan bawaan ProxyPin: FIN dari aplikasi langsung menutup socket upstream (tidak ada half-close).
