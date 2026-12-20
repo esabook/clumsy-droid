@@ -116,16 +116,14 @@ fun AboutPage(onBack: () -> Unit) {
             AboutRow(HwIcon.BUG, "Report a problem", "Open an issue: what you did, what happened, the version above") {
                 openUrl(context, "$REPO_URL/issues/new")
             }
-            AboutRow(HwIcon.SHIELD, "Privacy", "What the opt-in usage data holds, and what is never sent") {
+            AboutRow(HwIcon.SHIELD, "Privacy", "What the improvement program sends, and what is never sent") {
                 openUrl(context, docUrl("privacy"))
             }
             if (Usage.available) {
                 val usage by Usage.consent.collectAsState()
                 val toggle = { Settings.setUsage(context, usage != true) }
-                AboutRow(HwIcon.ACTIVITY, "Improvement program",
-                    "Shares crash reports and session summaries with the developer to help make Clumsy better" +
-                        if (usage == true) "" else " · off",
-                    trailing = { HwSwitch(usage == true, false, "Improvement program", toggle) }, onClick = toggle)
+                AboutRow(HwIcon.ACTIVITY, IMPROVEMENT_PROGRAM, IMPROVEMENT_TEXT + if (usage == true) " · on" else " · off",
+                    trailing = { HwSwitch(usage == true, false, IMPROVEMENT_PROGRAM, toggle) }, onClick = toggle)
             }
             AboutRow(HwIcon.SCALE, "Licenses", "GPL-3.0 · ProxyPin (Apache-2.0) · clumsy (MIT) · Lucide (ISC)") {
                 openUrl(context, "$REPO_URL/blob/main/NOTICE")

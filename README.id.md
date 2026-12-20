@@ -60,7 +60,7 @@ mendukung half-close. Build butuh Rust dan cargo-ndk selain Android SDK: lihat
 - [AI agent & kontrol adb](docs/automation.id.md)
 - [FAQ](docs/faq.id.md)
 - [Cara kerja](docs/how-it-works.id.md): arsitektur, perbedaan dari clumsy, batasan
-- [Privasi](docs/privacy.id.md): data penggunaan opt-in, dan apa yang tidak pernah dikirim
+- [Privasi](docs/privacy.id.md): improvement program (opt-in), dan apa yang tidak pernah dikirim
 
 ## Lisensi
 

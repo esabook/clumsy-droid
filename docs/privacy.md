@@ -4,10 +4,11 @@
 
 Clumsy works on your phone. The traffic it impairs is never sent anywhere else.
 
-## Usage data (opt-in)
+## Improvement program (opt-in)
 
-On first start Clumsy asks whether to share crash reports and session summaries. It is off
-unless you tap SHARE, and you can change it any time under **Profiles → Usage data**. Turning it
+On first start Clumsy asks whether to join the improvement program: it shares crash reports and
+session summaries with the developer to help make Clumsy better. It is off unless you tap SHARE,
+and you can change it any time under **Profiles → Improvement program** or in **About & help**. Turning it
 off also deletes what was not sent yet. Builds without a usage server (for example builds from
 source) do not ask and send nothing.
 
