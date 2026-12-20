@@ -80,6 +80,10 @@ const MAINTAIN_EVERY_MS: u64 = 1000;
 /// (TIME-WAIT). Lag and the late delivery of "dropped" segments keep them coming for a while,
 /// and an RST would throw away what the app has not read yet.
 const TIME_WAIT_MS: u64 = 60_000;
+/// Flows held at once ([`Verdict::Hold`]); a new one beyond this is dropped (and closed).
+const MAX_HELD: usize = 1024;
+/// Datagrams kept per held UDP flow; later ones are lost, as UDP may.
+const MAX_HELD_DATAGRAMS: usize = 16;
 
 /// (app side, remote side) of a TCP or UDP session.
 type Key = (SocketAddr, SocketAddr);
@@ -116,11 +120,17 @@ pub enum Verdict {
     Reject,
     /// Nothing happens: the app's SYN or datagram is lost and it may try again.
     Drop,
+    /// Not yet: the stack keeps the SYN (the app's retransmissions are ignored) or the first
+    /// datagrams, opens no socket, and waits for the verdict from
+    /// [`FlowHooks::take_verdicts`].
+    Hold,
 }
 
 /// An app's say in the stack's flows. Called on the loop's thread; `now` is ms on the stack's
-/// clock. Every flow allowed by [`FlowHooks::on_open`] gets exactly one
-/// [`FlowHooks::on_close`], whatever ends it.
+/// clock. Every flow that [`FlowHooks::on_open`] allows or holds gets exactly one
+/// [`FlowHooks::on_close`], whatever ends it: also a held flow that is then rejected, dropped,
+/// or let go by the stack (the app gave up, cut all). A flow rejected or dropped by `on_open`
+/// gets none.
 pub trait FlowHooks: Send + 'static {
     /// A new flow: the app's SYN, or the first datagram between two addresses. Called before
     /// any socket is opened for it.
@@ -141,6 +151,13 @@ pub trait FlowHooks: Send + 'static {
     /// Bytes that went through: written to the server (outbound) or read from it (inbound).
     fn on_bytes(&mut self, _flow: &Flow, _dir: Direction, _n: usize, _now: u64) {}
     fn on_close(&mut self, _flow: &Flow) {}
+    /// Verdicts reached since the last call, appended to `out`; asked once per turn of the loop.
+    /// For a held flow: [`Verdict::Allow`] opens it now, `Reject` and `Drop` end it as
+    /// `on_open` would have. For an open flow: `Reject` or `Drop` resets it (TCP: an RST to
+    /// the app; UDP: its socket closes), `Allow` changes nothing. Flows the stack does not know
+    /// (any more) are ignored. Hooks that reach a verdict on another thread wake the loop
+    /// ([`crate::tunnel::Waker`]) so this is asked soon.
+    fn take_verdicts(&mut self, _now: u64, _out: &mut Vec<(Flow, Verdict)>) {}
     /// How soon the hooks want to be asked again (a read budget refilling), if at all.
     fn wake_in_ms(&self, _now: u64) -> Option<u64> {
         None
@@ -838,6 +855,10 @@ pub struct Stack<H = NoHooks> {
     /// The earliest retransmission timer, on [`Stack::now`]'s clock.
     next_timer: Option<u64>,
     isn: std::hash::RandomState,
+    /// Flows waiting for their verdict ([`Verdict::Hold`]): the app's SYN, or its datagrams.
+    held_tcp: HashMap<Key, Vec<u8>>,
+    held_udp: HashMap<Key, Vec<Vec<u8>>>,
+    verdicts: Vec<(Flow, Verdict)>,
 }
 
 impl Stack {
@@ -865,6 +886,9 @@ impl<H: FlowHooks> Stack<H> {
             last_maintain: 0,
             next_timer: None,
             isn: std::hash::RandomState::new(),
+            held_tcp: HashMap::new(),
+            held_udp: HashMap::new(),
+            verdicts: Vec::new(),
         }
     }
 
@@ -879,6 +903,62 @@ impl<H: FlowHooks> Stack<H> {
     /// Open sessions: (TCP, UDP, ping).
     pub fn sessions(&self) -> (usize, usize, usize) {
         (self.tcp.len(), self.udp.len(), self.ping.len())
+    }
+
+    /// Flows waiting for their verdict.
+    pub fn held(&self) -> usize {
+        self.held_tcp.len() + self.held_udp.len()
+    }
+
+    /// The hooks' verdicts since the last turn.
+    fn apply_verdicts(&mut self, now: u64) {
+        let mut v = std::mem::take(&mut self.verdicts);
+        self.hooks.take_verdicts(now, &mut v);
+        for (flow, verdict) in v.drain(..) {
+            let key = (flow.app, flow.remote);
+            if flow.proto == PROTO_TCP {
+                if let Some(syn) = self.held_tcp.remove(&key) {
+                    let Some(info) = PacketInfo::parse(&syn) else { continue };
+                    let Some(seg) = Seg::parse(&syn, &info) else { continue };
+                    match verdict {
+                        Verdict::Allow => self.connect_tcp(&seg),
+                        Verdict::Reject => {
+                            self.out.rst_for(&seg);
+                            self.hooks.on_close(&flow);
+                        }
+                        Verdict::Drop | Verdict::Hold => self.hooks.on_close(&flow),
+                    }
+                } else if verdict != Verdict::Allow
+                    && let Some(s) = self.tcp.remove(&key)
+                {
+                    if s.open {
+                        s.rst(&mut self.out);
+                    } else {
+                        self.out.tcp(s.remote, s.client, 0, s.rcv_nxt, RST | ACK, 0, &[], &[]);
+                    }
+                    self.hooks.on_close(&flow);
+                    abort(s.fd);
+                }
+            } else if let Some(datagrams) = self.held_udp.remove(&key) {
+                if verdict != Verdict::Allow {
+                    self.hooks.on_close(&flow);
+                    continue;
+                }
+                let Ok((fd, _)) = open_socket(&flow.remote, libc::SOCK_DGRAM, 0, &mut self.protect) else {
+                    self.hooks.on_close(&flow);
+                    continue;
+                };
+                self.udp.insert(key, Udp { fd, client: flow.app, remote: flow.remote, last_seen: now });
+                for d in datagrams {
+                    if let Some(info) = PacketInfo::parse(&d) {
+                        self.on_udp(&d, &info);
+                    }
+                }
+            } else if verdict != Verdict::Allow && self.udp.remove(&key).is_some() {
+                self.hooks.on_close(&flow);
+            }
+        }
+        self.verdicts = v;
     }
 
     fn now(&self) -> u64 {
@@ -898,6 +978,11 @@ impl<H: FlowHooks> Stack<H> {
             // RFC 5961: only an RST at exactly the next expected sequence resets; one elsewhere
             // in the window gets a challenge ACK (the app answers it with an exact RST), and
             // others (late copies from an earlier connection on these ports) are ignored.
+            if self.held_tcp.remove(&key).is_some() {
+                // The app gave up before its verdict.
+                self.hooks.on_close(&Flow::tcp(key));
+                return;
+            }
             let Some(s) = self.tcp.get_mut(&key) else { return };
             let off = seg.seq.wrapping_sub(s.rcv_nxt);
             if off == 0 {
@@ -926,9 +1011,11 @@ impl<H: FlowHooks> Stack<H> {
                 Some(_) => {}
                 // A late copy of the SYN of a connection that has already ended.
                 None if late => {}
+                // Waiting for its verdict: a retransmission (or a new ISN) changes nothing.
+                None if self.held_tcp.contains_key(&key) => {}
                 None if seg.flags & ACK == 0 => {
                     self.closed.remove(&key);
-                    self.open_tcp(&seg)
+                    self.open_tcp(&seg, b)
                 }
                 None => self.out.rst_for(&seg),
             }
@@ -1022,14 +1109,24 @@ impl<H: FlowHooks> Stack<H> {
         }
     }
 
-    fn open_tcp(&mut self, seg: &Seg) {
+    fn open_tcp(&mut self, seg: &Seg, b: &[u8]) {
         let key = (seg.src, seg.dst);
         let now = self.now();
         match self.hooks.on_open(&Flow::tcp(key), now) {
-            Verdict::Allow => {}
-            Verdict::Reject => return self.out.rst_for(seg),
-            Verdict::Drop => return,
+            Verdict::Allow => self.connect_tcp(seg),
+            Verdict::Reject => self.out.rst_for(seg),
+            Verdict::Drop => {}
+            Verdict::Hold if self.held() < MAX_HELD => {
+                self.held_tcp.insert(key, b.to_vec());
+            }
+            Verdict::Hold => self.hooks.on_close(&Flow::tcp(key)),
         }
+    }
+
+    /// Opens the upstream socket of an allowed SYN.
+    fn connect_tcp(&mut self, seg: &Seg) {
+        let key = (seg.src, seg.dst);
+        let now = self.now();
         let (mss, ws) = seg.syn_options();
         let v6 = seg.src.is_ipv6();
         // Segments to the client: its MSS (RFC 9293 defaults when it sent none), at most what
@@ -1140,6 +1237,12 @@ impl<H: FlowHooks> Stack<H> {
         for (key, _) in self.udp.drain() {
             self.hooks.on_close(&Flow::udp(key));
         }
+        for key in self.held_tcp.drain().map(|(k, _)| k).collect::<Vec<_>>() {
+            self.hooks.on_close(&Flow::tcp(key));
+        }
+        for key in self.held_udp.drain().map(|(k, _)| k).collect::<Vec<_>>() {
+            self.hooks.on_close(&Flow::udp(key));
+        }
         self.ping.clear();
         self.acks.clear();
     }
@@ -1164,9 +1267,21 @@ impl<H: FlowHooks> Stack<H> {
         }
         let now = self.now();
         let key = (client, remote);
+        if let Some(held) = self.held_udp.get_mut(&key) {
+            if held.len() < MAX_HELD_DATAGRAMS {
+                held.push(b[..info.total_len].to_vec());
+            }
+            return;
+        }
         if !self.udp.contains_key(&key) {
-            if self.hooks.on_open(&Flow::udp(key), now) != Verdict::Allow {
-                return;
+            match self.hooks.on_open(&Flow::udp(key), now) {
+                Verdict::Allow => {}
+                Verdict::Hold if self.held() < MAX_HELD => {
+                    self.held_udp.insert(key, vec![b[..info.total_len].to_vec()]);
+                    return;
+                }
+                Verdict::Hold => return self.hooks.on_close(&Flow::udp(key)),
+                Verdict::Reject | Verdict::Drop => return,
             }
             let Ok((fd, _)) = open_socket(&remote, libc::SOCK_DGRAM, 0, &mut self.protect) else {
                 self.hooks.on_close(&Flow::udp(key));
@@ -1341,6 +1456,7 @@ impl<H: FlowHooks> Network for Stack<H> {
 
     fn recv(&mut self, out: &mut Vec<Vec<u8>>) {
         let now = self.now();
+        self.apply_verdicts(now);
         let mut next: Option<u64> = None;
         for s in self.tcp.values_mut() {
             s.on_timer(&mut self.out, now);
@@ -1942,6 +2058,8 @@ mod tests {
         /// whether that socket was still open.
         connected: Vec<(Flow, RawFd, Option<SocketAddr>)>,
         open_at_close: Vec<bool>,
+        /// Verdicts to hand out at the next turn.
+        verdicts: Vec<(Flow, Verdict)>,
     }
 
     /// The socket's own address (it stays after the connection ends, until the fd closes).
@@ -1961,6 +2079,9 @@ mod tests {
             if let Some((port, v)) = self.refuse
                 && flow.remote.port() == port
             {
+                if v == Verdict::Hold {
+                    self.opened.push(*flow);
+                }
                 return v;
             }
             self.opened.push(*flow);
@@ -1979,6 +2100,9 @@ mod tests {
                 }
                 Direction::Outbound => self.bytes_out += n,
             }
+        }
+        fn take_verdicts(&mut self, _now: u64, out: &mut Vec<(Flow, Verdict)>) {
+            out.append(&mut self.verdicts);
         }
         fn on_connected(&mut self, flow: &Flow, fd: RawFd, _now: u64) {
             self.connected.push((*flow, fd, own(fd)));
@@ -2064,6 +2188,91 @@ mod tests {
         assert_eq!(h.bytes_in, 15 + 4);
         assert_eq!(h.connected.iter().map(|c| c.0).collect::<Vec<_>>(), [tcp], "TCP only");
         assert_eq!(h.open_at_close, [true], "the socket outlives on_close");
+    }
+
+    #[test]
+    fn a_held_syn_waits_for_its_verdict() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = server.local_addr().unwrap();
+        let mut s = hooked(Rec { refuse: Some((addr.port(), Verdict::Hold)), ..Rec::default() });
+        let mut a = App::new(40040, addr);
+        let mut b = App::new(40041, addr);
+        a.send(&mut s, SYN, &[2, 4, 0x05, 0xB4], &[]);
+        b.send(&mut s, SYN, &[2, 4, 0x05, 0xB4], &[]);
+        assert!(turn(&mut s, 20).is_empty(), "no answer while held");
+        a.send(&mut s, SYN, &[2, 4, 0x05, 0xB4], &[]); // the app retransmits
+        assert!(turn(&mut s, 20).is_empty());
+        assert_eq!((s.sessions().0, s.held()), (0, 2), "no socket yet");
+
+        let (fa, fb) = (Flow { proto: PROTO_TCP, app: a.me, remote: addr }, Flow { proto: PROTO_TCP, app: b.me, remote: addr });
+        s.hooks_mut().verdicts = vec![(fa, Verdict::Allow), (fb, Verdict::Reject)];
+        let got = until(&mut s, |g| g.len() >= 2);
+        let flags: Vec<u8> = got.iter().map(|p| tcp_of(p).flags).collect();
+        assert!(flags.contains(&(SYN | ACK)), "allowed: connected, then SYN-ACK");
+        assert!(flags.contains(&(RST | ACK)), "rejected: RST");
+        assert_eq!((s.sessions().0, s.held()), (1, 0));
+        let _up = server.accept().unwrap();
+        assert_eq!(s.hooks().closed, [fb], "the rejected one is closed, once");
+    }
+
+    #[test]
+    fn held_datagrams_go_out_once_allowed() {
+        let echo = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let to = echo.local_addr().unwrap();
+        let mut s = hooked(Rec { refuse: Some((to.port(), Verdict::Hold)), ..Rec::default() });
+        let me = SocketAddr::new(APP.parse().unwrap(), 5360);
+        s.send(udp_packet(me, to, b"one"));
+        s.send(udp_packet(me, to, b"two"));
+        turn(&mut s, 0);
+        assert_eq!((s.sessions().1, s.held()), (0, 1));
+        s.hooks_mut().verdicts = vec![(Flow { proto: PROTO_UDP, app: me, remote: to }, Verdict::Allow)];
+        turn(&mut s, 0);
+        let mut b = [0u8; 16];
+        let (n, _) = echo.recv_from(&mut b).unwrap();
+        assert_eq!(&b[..n], b"one", "in order");
+        let (n, _) = echo.recv_from(&mut b).unwrap();
+        assert_eq!(&b[..n], b"two");
+        assert_eq!(s.hooks().bytes_out, 6);
+    }
+
+    #[test]
+    fn a_verdict_resets_an_open_flow() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = server.local_addr().unwrap();
+        let mut s = hooked(Rec::default());
+        let mut a = App::new(40050, addr);
+        a.connect(&mut s);
+        let _up = server.accept().unwrap();
+        let f = Flow { proto: PROTO_TCP, app: a.me, remote: addr };
+        s.hooks_mut().verdicts = vec![(f, Verdict::Allow)];
+        assert!(turn(&mut s, 0).iter().all(|p| tcp_of(p).flags & RST == 0), "allow: nothing changes");
+        s.hooks_mut().verdicts = vec![(f, Verdict::Reject)];
+        let got = turn(&mut s, 0);
+        assert!(got.iter().any(|p| tcp_of(p).flags & RST != 0), "the app gets an RST");
+        assert_eq!(s.sessions().0, 0);
+        assert_eq!(s.hooks().closed, [f]);
+        assert_eq!(s.hooks().open_at_close, [true]);
+    }
+
+    #[test]
+    fn held_flows_close_when_the_app_gives_up_or_on_cut_all() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = server.local_addr().unwrap();
+        let mut s = hooked(Rec { refuse: Some((addr.port(), Verdict::Hold)), ..Rec::default() });
+        let mut a = App::new(40060, addr);
+        let mut b = App::new(40061, addr);
+        a.send(&mut s, SYN, &[], &[]);
+        b.send(&mut s, SYN, &[], &[]);
+        a.seq = 1001;
+        a.send(&mut s, RST, &[], &[]);
+        assert_eq!(s.held(), 1);
+        s.cut_all();
+        assert_eq!(s.held(), 0);
+        assert_eq!(s.hooks().closed.len(), 2, "one close each");
+        // A verdict for a flow gone is ignored.
+        s.hooks_mut().verdicts = vec![(Flow { proto: PROTO_TCP, app: a.me, remote: addr }, Verdict::Allow)];
+        assert!(turn(&mut s, 0).is_empty());
+        assert_eq!(s.sessions().0, 0);
     }
 
     #[test]
