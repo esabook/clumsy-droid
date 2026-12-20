@@ -4,12 +4,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.util.concurrent.atomic.AtomicLongArray
 
-/** Live settings and counters shared by the UI, the adb control interface and both pipelines. */
+/** Live settings and counters shared by the UI, the adb control interface and the engine (RustTunnel). */
 object Impairer {
     private val _config = MutableStateFlow(ClumsyConfig())
     val configFlow: StateFlow<ClumsyConfig> = _config
 
-    /** Read once per packet by the pipelines, so changes apply immediately. */
+    /** Handed to the engine by RustTunnel within 50 ms of a change. */
     var config: ClumsyConfig
         get() = _config.value
         set(value) { _config.value = value }
@@ -31,9 +31,6 @@ object Impairer {
     val effective: ClumsyConfig
         get() = if (_paused.value) allOff else override ?: _config.value
 
-    @Volatile
-    private var compiled: Pair<String, Filter?> = "" to null
-
     private val _fixedSeed = MutableStateFlow(0L)
     /** The seed every run uses, or 0 for a new one each time. Persisted by Settings. */
     val fixedSeed: StateFlow<Long> = _fixedSeed
@@ -44,7 +41,7 @@ object Impairer {
     var seed: Long = 0
         private set
 
-    /** Bumped by [reseed]; each pipeline starts its random sequence over when it changes. */
+    /** Bumped by [reseed]; the engine starts its random sequences over when it changes. */
     @Volatile
     var seedEpoch: Int = 0
         private set
@@ -63,19 +60,6 @@ object Impairer {
     fun reseed(s: Long) {
         seed = s
         seedEpoch++
-    }
-
-    /** Whether the functions apply to this packet; false means it passes untouched. */
-    fun inScope(cfg: ClumsyConfig, b: ByteArray, dir: Direction): Boolean {
-        if (cfg.filter.isEmpty()) return true
-        var c = compiled
-        if (c.first != cfg.filter) {
-            c = cfg.filter to try { Filter.parse(cfg.filter) } catch (_: Filter.Error) { null }
-            compiled = c
-        }
-        val f = c.second ?: return true
-        val remote = Filter.remoteOf(b, dir) ?: return false
-        return f.matches(remote)
     }
 
     /** How many packets each function has acted on since Start. */

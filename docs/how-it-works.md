@@ -7,18 +7,26 @@ app ──► TUN ──► Outbound pipeline ──► userspace TCP/UDP stack 
 app ◄── TUN ◄── Inbound pipeline  ◄──┘
 ```
 
-- `vpn/`: the VPN layer from [ProxyPin](https://github.com/wanghongenpin/proxypin) (Apache-2.0),
-  without the proxy. Its TCP receiver was made strictly in order: missing or reordered segments are
-  refused with a duplicate ACK, so the app's TCP retransmits and the stream is never corrupted.
-- `impair/`: clumsy's functions, rewritten from the behaviour of
+All of it runs in Rust ([`rust/clumsy-core`](../rust/clumsy-core)), on one thread that owns the
+TUN, both pipelines and every socket, woken by `poll(2)`. Kotlin only hands over the TUN and
+talks to the engine a few times a second (settings, pause, counts); no packet crosses into it.
+
+- `net.rs`: the userspace TCP/UDP stack, first taken from the VPN layer of
+  [ProxyPin](https://github.com/wanghongenpin/proxypin) (Apache-2.0) without the proxy, then
+  ported to Rust and reworked. Its TCP receiver is strictly in order: missing or reordered
+  segments are refused with a duplicate ACK, so the app's TCP retransmits and the stream is
+  never corrupted. Towards the app it follows the window, retransmits what was not acknowledged
+  and supports half-close. Ping goes out through unprivileged ICMP sockets.
+- `pipeline.rs`: clumsy's functions, rewritten from the behaviour of
   [clumsy's source](https://github.com/jagt/clumsy) in the same order
   (lag → drop → throttle → duplicate → ood → tamper → reset → bandwidth).
 
 ### Differences from clumsy
 
-- **Inbound TCP is not really dropped.** This stack cannot retransmit to the app, so "lost" inbound
-  TCP packets (drop, drop throttled, tamper without checksum) are delivered late, after a real
-  retransmit delay (RTO 200 ms, doubling on each further loss). The effect on the app is the same.
+- **Inbound TCP is not really dropped.** "Lost" inbound TCP packets (drop, drop throttled, tamper
+  without checksum) are delivered late, after a real retransmit delay (RTO 200 ms, doubling on
+  each further loss). The effect on the app is the same, and the delay does not depend on the
+  stack's own retransmission.
   Outbound and UDP packets are really dropped.
 - **Bandwidth** uses a queue (pacing), not drops.
 - Outbound tamper without *Redo checksum* is a drop (the real receiver would discard it anyway).
@@ -32,4 +40,3 @@ app ◄── TUN ◄── Inbound pipeline  ◄──┘
 - UDP: one socket per destination. Client-server games and QUIC work; P2P/NAT hole punching and
   fragmented datagrams (larger than the 1500 MTU) are not supported yet.
 - An RST injected inbound does not close the upstream socket (it stays until the server closes it).
-- Inherited from ProxyPin: a FIN from the app closes the upstream socket at once (no half-close).

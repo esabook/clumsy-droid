@@ -279,6 +279,12 @@ object Hosts {
         synchronized(recent) { recent.clear() }
     }
 
+    /** The names the engine has seen, most recent first (it watches the packets now). */
+    fun setRecent(newest: List<String>) = synchronized(recent) {
+        recent.clear()
+        newest.asReversed().forEach { recent.add(it) }
+    }
+
     private fun seen(name: String) {
         val n = name.lowercase().removeSuffix(".")
         if (n.isEmpty() || !n.contains('.')) return

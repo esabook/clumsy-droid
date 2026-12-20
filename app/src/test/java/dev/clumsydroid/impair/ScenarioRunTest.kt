@@ -132,25 +132,4 @@ class ScenarioRunTest {
         assertEquals(777, s.getLong("seed"))
         assertTrue(s.getLong("total_remaining_s") in 145..150)
     }
-
-    @Test
-    fun theSameSeedDropsTheSamePackets() {
-        fun run(seed: Long): List<Int> {
-            Impairer.config = ClumsyConfig().with(Fn.DROP, FnSwitch(enabled = true)).copy(dropChance = 50.0)
-            Impairer.reseed(seed)
-            val got = CopyOnWriteArrayList<Int>()
-            val p = Pipeline(Direction.OUTBOUND, "seed") { got += it[40].toInt() }
-            p.start()
-            (1..60).forEach { p.submit(PipelineTest.tcp(it)) }
-            val end = System.currentTimeMillis() + 2000
-            var last = -1
-            while (System.currentTimeMillis() < end) { Thread.sleep(50); if (got.size == last) break; last = got.size }
-            p.stop()
-            return got.toList()
-        }
-        val a = run(1234)
-        assertTrue("some dropped, some passed: ${a.size}", a.size in 10..50)
-        assertEquals(a, run(1234))
-        assertNotEquals(a, run(98765))
-    }
 }

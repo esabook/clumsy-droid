@@ -107,18 +107,32 @@ class ScenarioTest {
     }
 
     @Test
-    fun captureWritesPacketsToFile() {
+    fun captureNamesTheFileAndHandsItToTheRecorder() {
         val dir = kotlin.io.path.createTempDirectory().toFile()
-        val f = Capture.start(dir)
-        Capture.record(ByteArray(40) { 0x45 })
-        Capture.record(ByteArray(60) { 0x45 })
-        val done = Capture.finished.value
-        Capture.stop() // returns at once; the writer closes the file
-        val until = System.currentTimeMillis() + 3000
-        while (Capture.finished.value == done && System.currentTimeMillis() < until) Thread.sleep(20)
-        assertEquals(24L + 16 + 40 + 16 + 60, f.length())
-        assertEquals(listOf(f), Capture.list(dir))
-        dir.deleteRecursively()
+        val calls = mutableListOf<String>()
+        Capture.recorder = object : Capture.Recorder {
+            override fun startRecording(file: java.io.File) { calls += "start ${file.length()}" }
+            override fun stopRecording() { calls += "stop" }
+        }
+        try {
+            val f = Capture.start(dir)
+            assertEquals(Capture.header().toList(), f.readBytes().toList())
+            Capture.progress(f, 2, 24L + 16 + 40 + 16 + 60)
+            assertEquals(2L, Capture.state.value!!.packets)
+            val done = Capture.finished.value
+            Capture.stop()
+            assertEquals(null, Capture.state.value)
+            assertEquals(done + 1, Capture.finished.value)
+            assertEquals(listOf("start 24", "stop"), calls)
+            assertEquals(listOf(f), Capture.list(dir))
+            // the engine ending a recording on its own (full) ends it here too
+            val g = Capture.start(dir)
+            Capture.ended(g)
+            assertEquals(null, Capture.state.value)
+        } finally {
+            Capture.recorder = null
+            dir.deleteRecursively()
+        }
     }
 
     @Test

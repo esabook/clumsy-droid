@@ -127,21 +127,6 @@ class FilterTest {
         assertEquals("udp port 7777", ClumsyConfig.fromJson(set.config.toJson()).filter)
     }
 
-    @Test
-    fun pipelineOnlyImpairsMatchingPackets() {
-        val out = CopyOnWriteArrayList<ByteArray>()
-        Impairer.config = ClumsyConfig(filter = "tcp").with(Fn.DROP, FnSwitch(enabled = true, inbound = false))
-            .copy(dropChance = 100.0)
-        val p = Pipeline(Direction.OUTBOUND, "test") { out += it }.also { it.start() }
-        repeat(5) { p.submit(PipelineTest.tcp(it)) }
-        repeat(5) { p.submit(PipelineTest.udp(10 + it)) }
-        Thread.sleep(300)
-        p.stop()
-        // every TCP packet dropped, every UDP packet untouched
-        assertEquals(5, out.size)
-        assertTrue(out.all { it[9].toInt() == 17 })
-    }
-
     companion object {
         fun dnsResponse(q: String, cname: String, a: ByteArray): ByteArray {
             val b = java.io.ByteArrayOutputStream()

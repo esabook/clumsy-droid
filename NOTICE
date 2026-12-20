@@ -4,8 +4,8 @@ Licensed under the GNU General Public License, version 3 (see LICENSE).
 This product includes software derived from ProxyPin
 (https://github.com/wanghongenpin/proxypin, commit c8d70b59ed8b756783459e2e2ae01c8cd00265a0),
 Copyright wanghongen, licensed under the Apache License, Version 2.0 (see LICENSE-ProxyPin).
-The files under app/src/main/java/dev/clumsydroid/vpn/ come from its Android VPN layer;
-files that were changed say so in their header.
+Its Android VPN layer was the app's userspace TCP/UDP stack (app/src/main/java/dev/clumsydroid/vpn/,
+until 2026-12); rust/clumsy-core/src/net.rs is a Rust port of that changed code.
 
 The impairment functions reproduce the behaviour of clumsy
 (https://github.com/jagt/clumsy), MIT License. No clumsy source code is included.

@@ -34,9 +34,7 @@ import dev.clumsydroid.impair.Impairer
 import dev.clumsydroid.impair.Report
 import dev.clumsydroid.impair.ReportFiles
 import dev.clumsydroid.impair.describe
-import dev.clumsydroid.vpn.TunThread
-import dev.clumsydroid.vpn.socket.ProtectSocket
-import dev.clumsydroid.vpn.socket.ProtectSocketHolder
+import dev.clumsydroid.vpn.RustTunnel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.net.Inet4Address
@@ -55,8 +53,7 @@ import java.net.Inet6Address
  * While up it is a foreground service with an ongoing notification: quick PAUSE / RESUME and
  * STOP, and a tap opens the floating panel (see FloatingPanel) over the app under test.
  */
-/* protect(Socket) and protect(DatagramSocket) of ProtectSocket are VpnService's own. */
-class ClumsyVpnService : VpnService(), ProtectSocket {
+class ClumsyVpnService : VpnService() {
 
     companion object {
         private const val TAG = "ClumsyVpnService"
@@ -75,7 +72,7 @@ class ClumsyVpnService : VpnService(), ProtectSocket {
         val running: StateFlow<Boolean> = _running
 
         @Volatile
-        private var tunnel: TunThread? = null
+        private var tunnel: RustTunnel? = null
 
         /** Resets every open connection of the target app, as when the device changes network. */
         fun cutAll(): Boolean = tunnel?.let { it.cutAll(); Report.mark("Cut all connections"); Usage.event("cut"); true } ?: false
@@ -136,7 +133,7 @@ class ClumsyVpnService : VpnService(), ProtectSocket {
     private var pillJob: kotlinx.coroutines.Job? = null
 
     private var tun: ParcelFileDescriptor? = null
-    private var thread: TunThread? = null
+    private var thread: RustTunnel? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
@@ -157,10 +154,9 @@ class ClumsyVpnService : VpnService(), ProtectSocket {
         // REC pressed before Start (or a restart for new targets) keeps recording.
         stopTunnel(keepCapture = true)
         Settings.load(this)
-        ProtectSocketHolder.setProtectSocket(this)
         val builder = Builder()
             .setSession("Clumsy")
-            .setMtu(TunThread.MTU)
+            .setMtu(RustTunnel.MTU)
             .setBlocking(true)
             .addAddress("10.111.222.1", 32)
             .addRoute("0.0.0.0", 0)
@@ -199,7 +195,13 @@ class ClumsyVpnService : VpnService(), ProtectSocket {
         Usage.config(Impairer.config)
         dev.clumsydroid.impair.Hosts.clear()
         Log.i(TAG, "tunnel up, network IPv6: $ipv6")
-        thread = TunThread(fd).also { it.ipv6Upstream = ipv6; it.start() }
+        thread = try {
+            RustTunnel(this).also { it.ipv6Upstream = ipv6; it.start(fd) }
+        } catch (e: Throwable) { // also the native library failing to load
+            Log.e(TAG, "engine failed to start", e)
+            stopTunnel()
+            return
+        }
         watchNetwork()
         tunnel = thread
         ScenarioRunner.onCut = { cutAll() }
@@ -324,7 +326,7 @@ class ClumsyVpnService : VpnService(), ProtectSocket {
         pillJob?.cancel(); pillJob = null
         pill.hide()
         tunnel = null
-        thread?.stopThread()
+        thread?.shutdown()
         thread = null
         try {
             tun?.close()
