@@ -116,7 +116,9 @@ impl Flow {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
     Allow,
-    /// TCP: the app gets an RST at once, as from a closed port. UDP: the datagram is dropped.
+    /// The app is told at once, as by a closed port: TCP gets an RST, UDP an ICMP port
+    /// unreachable (its socket then fails with ECONNREFUSED, so QUIC gives up instead of
+    /// waiting for its handshake to time out).
     Reject,
     /// Nothing happens: the app's SYN or datagram is lost and it may try again.
     Drop,
@@ -272,6 +274,18 @@ impl Out {
     }
 
     /// An RST for a segment that belongs to no session (RFC 9293 3.10.7.1).
+    /// ICMP port unreachable for an app's datagram (`packet`, a whole IP packet), from the
+    /// address it was sent to, quoting it as RFC 792 / RFC 4443 ask.
+    fn unreachable(&mut self, packet: &[u8], info: &PacketInfo) {
+        let (src, dst) = addrs(packet, info);
+        let quote = &packet[..info.total_len.min(if info.is_v6 { 1232 } else { info.ip_header_len + 8 })];
+        let (proto, kind, code) = if info.is_v6 { (PROTO_ICMPV6, 1, 4) } else { (PROTO_ICMP, 3, 3) };
+        self.ip(dst, src, proto, 8 + quote.len(), |v| {
+            v.extend_from_slice(&[kind, code, 0, 0, 0, 0, 0, 0]);
+            v.extend_from_slice(quote);
+        });
+    }
+
     fn rst_for(&mut self, seg: &Seg) {
         if seg.flags & ACK != 0 {
             self.tcp(seg.dst, seg.src, seg.ack, 0, RST, 0, &[], &[]);
@@ -941,6 +955,12 @@ impl<H: FlowHooks> Stack<H> {
                 }
             } else if let Some(datagrams) = self.held_udp.remove(&key) {
                 if verdict != Verdict::Allow {
+                    if verdict == Verdict::Reject
+                        && let Some(d) = datagrams.first()
+                        && let Some(info) = PacketInfo::parse(d)
+                    {
+                        self.out.unreachable(d, &info);
+                    }
                     self.hooks.on_close(&flow);
                     continue;
                 }
@@ -1281,7 +1301,8 @@ impl<H: FlowHooks> Stack<H> {
                     return;
                 }
                 Verdict::Hold => return self.hooks.on_close(&Flow::udp(key)),
-                Verdict::Reject | Verdict::Drop => return,
+                Verdict::Reject => return self.out.unreachable(b, info),
+                Verdict::Drop => return,
             }
             let Ok((fd, _)) = open_socket(&remote, libc::SOCK_DGRAM, 0, &mut self.protect) else {
                 self.hooks.on_close(&Flow::udp(key));
@@ -2143,6 +2164,18 @@ mod tests {
         let me = SocketAddr::new(APP.parse().unwrap(), 5354);
         s.send(udp_packet(me, addr, b"x"));
         assert_eq!(s.sessions().1, 0, "no UDP socket either");
+        assert!(turn(&mut s, 0).is_empty(), "dropped UDP: silence");
+        s.hooks_mut().refuse = Some((addr.port(), Verdict::Reject));
+        let d = udp_packet(me, addr, b"quic");
+        s.send(d.clone());
+        let got = turn(&mut s, 0);
+        assert_eq!(got.len(), 1, "rejected UDP: ICMP port unreachable");
+        let p = &got[0];
+        assert_eq!((p[9], p[20], p[21]), (PROTO_ICMP, 3, 3));
+        assert_eq!(&p[12..16], &d[16..20], "from where the datagram went");
+        assert_eq!(&p[28..], &d[..28], "quoting its IP header and 8 bytes");
+        let sum = fold(sum16(&p[20..]));
+        assert_eq!(sum, 0, "a valid ICMP checksum");
         assert!(s.hooks().opened.is_empty() && s.hooks().closed.is_empty(), "refused flows are never opened");
     }
 

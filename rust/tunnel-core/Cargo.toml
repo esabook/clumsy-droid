@@ -1,6 +1,6 @@
 [package]
 name = "tunnel-core"
-version = "0.3.0"
+version = "0.3.1"
 description = "A user-space tunnel for Android VPN apps: TUN loop, TCP/UDP/ping termination, packet parsing"
 edition.workspace = true
 license.workspace = true
