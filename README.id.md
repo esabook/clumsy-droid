@@ -23,6 +23,27 @@ tanpa root, proxy, atau mengubah aplikasi yang diuji.
   </tr>
 </table>
 
+## Engine Rust (branch ini)
+
+Di branch ini seluruh jalur paket berjalan di Rust ([`rust/clumsy-core`](rust/clumsy-core)):
+impairment, stack TCP/UDP userspace dan rekam paket, di satu thread native yang memegang TUN.
+Kotlin tetap memegang UI, setelan, skenario dan report, dan berbicara dengan engine beberapa kali
+per detik; tidak ada paket yang lewat ke Kotlin. APK yang dirilis (`main`) masih memakai jalur Kotlin.
+
+Diukur di ponsel yang sama (MT6899, build release, download 200 MB lewat tunnel):
+
+| | Jalur Kotlin | Engine Rust |
+|---|---|---|
+| CPU per MB, tanpa impairment | 201 ms | 41–44 ms |
+| CPU per MB, lag 20 ms | 220 ms | 49–59 ms |
+| GC per 200 MB | 1,0 s | — |
+| APK (3 ABI) | 1,3 MB | 3,5 MB |
+
+Ke arah aplikasi, stack Rust juga mengikuti window TCP, me-retransmit yang belum di-ACK dan
+mendukung half-close. Build butuh Rust dan cargo-ndk selain Android SDK: lihat
+[Build & install](docs/install.id.md). Detail, metode dan catatan port:
+[`rust/clumsy-core/README.md`](rust/clumsy-core/README.md).
+
 ## Unduh
 
 **[Unduh APK terbaru](https://github.com/esabook/clumsy-droid/releases/latest/download/clumsy.apk)**

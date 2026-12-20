@@ -23,6 +23,27 @@ proxy or changes to the app under test.
   </tr>
 </table>
 
+## The Rust engine (this branch)
+
+On this branch the whole packet path runs in Rust ([`rust/clumsy-core`](rust/clumsy-core)):
+the impairments, the userspace TCP/UDP stack and the capture, on one native thread that owns the
+TUN. Kotlin keeps the UI, settings, scenarios and reports, and talks to the engine a few times a
+second; no packet crosses into it. Released APKs (`main`) still use the Kotlin path.
+
+Measured on the same phone (MT6899, release build, 200 MB download through the tunnel):
+
+| | Kotlin path | Rust engine |
+|---|---|---|
+| CPU per MB, no impairment | 201 ms | 41–44 ms |
+| CPU per MB, lag 20 ms | 220 ms | 49–59 ms |
+| GC per 200 MB | 1.0 s | — |
+| APK (3 ABIs) | 1.3 MB | 3.5 MB |
+
+Towards the app the Rust stack also follows the TCP window, retransmits what was not
+acknowledged and supports half-close. Building needs Rust and cargo-ndk besides the Android
+SDK: see [Install & build](docs/install.md). Details, method and the port's notes:
+[`rust/clumsy-core/README.md`](rust/clumsy-core/README.md).
+
 ## Get it
 
 **[Download the latest APK](https://github.com/esabook/clumsy-droid/releases/latest/download/clumsy.apk)**
