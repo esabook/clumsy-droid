@@ -60,14 +60,14 @@ class TcpCloseTest {
     }
 
     /** IPv4 + TCP from the app (127.0.0.1:[src]) to the server; checksums are not checked. */
-    private fun packet(src: Int, dst: Int, flags: Int, seq: Long, ack: Long, data: ByteArray = ByteArray(0)): ByteBuffer {
+    private fun packet(src: Int, dst: Int, flags: Int, seq: Long, ack: Long, data: ByteArray = ByteArray(0), window: Int = 65535): ByteBuffer {
         val opts = if (flags and SYN != 0) byteArrayOf(2, 4, 0x05, 0xB4.toByte()) else ByteArray(0)
         val tcpLen = 20 + opts.size
         val b = ByteBuffer.allocate(20 + tcpLen + data.size)
         b.put(0x45).put(0).putShort((20 + tcpLen + data.size).toShort()).putShort(1).putShort(0)
             .put(64).put(6).putShort(0).put(byteArrayOf(127, 0, 0, 1)).put(byteArrayOf(127, 0, 0, 1))
         b.putShort(src.toShort()).putShort(dst.toShort()).putInt(seq.toInt()).putInt(ack.toInt())
-            .put(((tcpLen / 4) shl 4).toByte()).put(flags.toByte()).putShort(65535.toShort())
+            .put(((tcpLen / 4) shl 4).toByte()).put(flags.toByte()).putShort(window.toShort())
             .putShort(0).putShort(0).put(opts).put(data)
         return b.flip() as ByteBuffer
     }
@@ -144,6 +144,44 @@ class TcpCloseTest {
         // A port nobody used gets one, as before.
         handler.handlePacket(packet(40003, port, ACK, 5, 5))
         waitFor("an RST for an unknown session") { toApp.any { seg(it).flags and RST != 0 } }
+        srv.join(2000)
+        server.close()
+    }
+
+    /**
+     * A download the app takes slowly, through a small window and with a segment lost: nothing
+     * is sent past the window, the lost segment comes again, and every byte arrives in order.
+     */
+    @Test
+    fun theWindowIsFollowedAndALostSegmentIsSentAgain() {
+        val size = 60_000
+        val body = ByteArray(size) { (it * 7).toByte() }
+        val server = ServerSocket(0)
+        val srv = thread { server.accept().use { c -> c.getInputStream().read(); c.getOutputStream().write(body) } }
+        val port = server.localPort
+        val (seq, ack0) = connect(40005, port)
+        val window = 8 * 1460
+        handler.handlePacket(packet(40005, port, ACK or PSH, seq, ack0, "x".toByteArray(), window))
+        val got = java.io.ByteArrayOutputStream()
+        var acked = ack0
+        var lostOnce = false
+        val until = System.currentTimeMillis() + 10_000
+        while (got.size() < size) {
+            check(System.currentTimeMillis() < until) { "stalled at ${got.size()} of $size" }
+            Thread.sleep(20)
+            val segs = toApp.map(::seg).filter { it.data.isNotEmpty() }
+            toApp.clear()
+            for (s in segs) {
+                val end = s.seq + s.data.size
+                assertTrue("sent past the window: ${end - acked} > $window", end - acked <= window)
+                // The first segment after 10 KB is "lost" once: the app never sees it.
+                if (!lostOnce && s.seq - ack0 >= 10_000) { lostOnce = true; continue }
+                if (s.seq == acked) { got.write(s.data); acked = end }
+            }
+            handler.handlePacket(packet(40005, port, ACK, seq + 1, acked, window = window))
+        }
+        assertTrue(lostOnce)
+        assertTrue("every byte, in order", body.contentEquals(got.toByteArray()))
         srv.join(2000)
         server.close()
     }

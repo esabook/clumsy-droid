@@ -76,6 +76,30 @@ class ConnectionHandler(
         const val OPEN_IDLE_MS = 2 * 3600 * 1000L
     }
 
+    private var lastSweep = 0L
+
+    /**
+     * Run by the NIO thread: retransmission timers that are due, and about once a second the
+     * [sweep]. Returns how long it may sleep, in milliseconds.
+     */
+    fun tick(): Long {
+        val nowWall = System.currentTimeMillis()
+        if (nowWall - lastSweep >= 1000) {
+            lastSweep = nowWall
+            sweep(nowWall)
+        }
+        var next = 1000 - (nowWall - lastSweep)
+        for (c in manager.connections()) {
+            if (c.protocol != Protocol.TCP) continue
+            synchronized(c) {
+                TcpSender.onTimer(c, writer)
+                val due = TcpSender.dueIn(c)
+                if (due >= 0 && due < next) next = due
+            }
+        }
+        return maxOf(next, 1)
+    }
+
     /**
      * Closes idle sessions (UDP sockets are otherwise kept until the tunnel stops: one per DNS
      * query port) and forgets old ended ones. Run by the NIO thread about once a second.
@@ -244,6 +268,15 @@ class ConnectionHandler(
             connection.lastIpHeader = ip4Header
             connection.lastTcpHeader = tcpHeader
 
+            // The acknowledgement and window first: every segment carries them, in order or not.
+            val wasFull = connection.bufferedCount() >= TcpSender.MAX_BUFFER
+            TcpSender.onAck(connection, tcpHeader.ackNumber, tcpHeader.windowSize, dataLength > 0, writer)
+            // Room again for upstream reads: the selector must see the new interest.
+            if (wasFull && connection.bufferedCount() < TcpSender.MAX_BUFFER && connection.selectionKey != null) {
+                nioService.refreshSelect(connection)
+            }
+            connection.afterClientData()
+
             val diff = seqDiff(tcpHeader.sequenceNumber, connection.recSequence)
             if (diff > 0) {
                 // A segment before this one is missing (dropped / reordered on purpose).
@@ -265,7 +298,6 @@ class ConnectionHandler(
                     sendAck(ip4Header, tcpHeader, added, connection)
                 }
             } else {
-                acceptAck(tcpHeader, connection)
                 if (connection.isClosingConnection) {
                     sendFinAck(ip4Header, tcpHeader, connection)
                 } else if (connection.isAckedToFin && !tcpHeader.isFIN()) {
@@ -363,16 +395,6 @@ class ConnectionHandler(
         )
     }
 
-    private fun acceptAck(tcpHeader: TCPHeader, connection: Connection) {
-        if (seqDiff(tcpHeader.ackNumber, connection.sendUnAck) > 0 ||
-            tcpHeader.ackNumber == connection.sendNext
-        ) {
-            connection.sendUnAck = tcpHeader.ackNumber
-            connection.timestampReplyTo = tcpHeader.timeStampSender
-            connection.timestampSender = System.currentTimeMillis().toInt()
-        }
-    }
-
     /**
      * Every session at once: TCP clients get an RST at the sequence they expect next (sent
      * through the inbound pipeline, so after any data still queued there), the upstream sockets
@@ -436,6 +458,10 @@ class ConnectionHandler(
             connection.sendUnAck = tcpTransport.sequenceNumber
             connection.sendNext = tcpTransport.sequenceNumber + 1
             connection.recSequence = tcpTransport.ackNumber
+            // The window in a SYN is never scaled; later ones by the shift it offered (we only
+            // agree to scaling when it does).
+            connection.clientWs = tcpHeader.windowScaleOption().coerceAtLeast(0)
+            connection.clientWnd = tcpHeader.windowSize.toLong()
             connection.lastIpHeader = ipHeader
             connection.lastTcpHeader = tcpHeader
             writer.write(packet.buffer)

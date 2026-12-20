@@ -16,9 +16,10 @@ app ◄── TUN ◄── Inbound pipeline  ◄──┘
 
 ### Differences from clumsy
 
-- **Inbound TCP is not really dropped.** This stack cannot retransmit to the app, so "lost" inbound
-  TCP packets (drop, drop throttled, tamper without checksum) are delivered late, after a real
-  retransmit delay (RTO 200 ms, doubling on each further loss). The effect on the app is the same.
+- **Inbound TCP is not really dropped.** "Lost" inbound TCP packets (drop, drop throttled, tamper
+  without checksum) are delivered late, after a real retransmit delay (RTO 200 ms, doubling on
+  each further loss). The effect on the app is the same. (The stack itself follows the app's
+  window and retransmits what the app's kernel discards.)
   Outbound and UDP packets are really dropped.
 - **Bandwidth** uses a queue (pacing), not drops.
 - Outbound tamper without *Redo checksum* is a drop (the real receiver would discard it anyway).

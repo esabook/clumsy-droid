@@ -24,12 +24,14 @@ class Connection(
     var selectionKey: SelectionKey? = null
 
     /**
-     * Data from the remote host not yet sent to the app: received[receivedStart until receivedEnd].
-     * Taking a segment moves receivedStart, so cutting a read into MSS-sized segments copies each
-     * byte once (the ByteArrayOutputStream this replaces copied the whole rest per segment).
+     * Data from the remote host for the app: received[receivedStart until sentEnd] is sent and
+     * not yet acknowledged (kept for retransmission), received[sentEnd until receivedEnd] not
+     * sent yet. Taking a segment moves sentEnd and an ACK moves receivedStart, so cutting a read
+     * into segments copies each byte once.
      */
     private var received = ByteArray(0)
     private var receivedStart = 0
+    private var sentEnd = 0
     private var receivedEnd = 0
 
     //发送缓冲区，用于存储要从vpn客户端发送到目标主机的数据
@@ -89,6 +91,28 @@ class Connection(
     /** The server closed its side and the app got our FIN. */
     var serverFin = false
 
+    // ---- sending to the app (TcpSender): window, retransmission ----
+
+    /** The server's stream has ended: our FIN goes once everything before it is sent. */
+    var upEof = false
+    /** Sequence number of our FIN, once sent; whether the app acknowledged it. */
+    var finSeq = 0L
+    var finAcked = false
+    /** Whether the app acknowledged our SYN (it takes a sequence number but no data). */
+    var synAcked = false
+    /** The app's receive window in bytes, and the shift its window fields use. */
+    var clientWnd = 65535L
+    var clientWs = 0
+    /** Retransmission timer (RFC 6298): when it fires (0: off), and the estimate. */
+    var rtxAt = 0L
+    var rto = 1000L
+    var srtt = -1.0
+    var rttvar = 0.0
+    /** The segment being timed for the estimate (end sequence, sent at), -1: none. */
+    var timedEnd = -1L
+    var timedAt = 0L
+    var dupAcks = 0
+
     private var upShut = false
 
     /**
@@ -107,7 +131,7 @@ class Connection(
                 Log.w("Connection", "shutdownOutput $this", e)
             }
         }
-        if (serverFin) {
+        if (serverFin && finAcked) {
             cancelKey()
             closeConnection()
         }
@@ -143,37 +167,58 @@ class Connection(
     @Synchronized
     fun addReceivedData(data: ByteArray, offset: Int = 0, length: Int = data.size) {
         if (length <= 0) return
-        val pending = receivedEnd - receivedStart
+        val kept = receivedEnd - receivedStart
         if (receivedEnd + length > received.size) {
-            // Move what is pending to the front, growing only if that is not enough.
-            val target = if (pending + length > received.size) ByteArray(maxOf(received.size * 2, pending + length)) else received
-            System.arraycopy(received, receivedStart, target, 0, pending)
+            // Move what is kept to the front, growing only if that is not enough.
+            val target = if (kept + length > received.size) ByteArray(maxOf(received.size * 2, kept + length)) else received
+            System.arraycopy(received, receivedStart, target, 0, kept)
             received = target
+            sentEnd -= receivedStart
             receivedStart = 0
-            receivedEnd = pending
+            receivedEnd = kept
         }
         System.arraycopy(data, offset, received, receivedEnd, length)
         receivedEnd += length
     }
 
-    /** Takes up to [maxSize] bytes of received data, oldest first; empty when there is none. */
+    /** Takes up to [maxSize] bytes not sent yet, oldest first (kept until [ackReceivedData]). */
     @Synchronized
     fun getReceivedData(maxSize: Int): ByteArray {
-        val n = minOf(maxSize, receivedEnd - receivedStart)
-        val data = received.copyOfRange(receivedStart, receivedStart + n)
-        receivedStart += n
-        if (receivedStart == receivedEnd) {
-            receivedStart = 0
-            receivedEnd = 0
-        }
+        val n = minOf(maxSize, receivedEnd - sentEnd)
+        val data = received.copyOfRange(sentEnd, sentEnd + n)
+        sentEnd += n
         return data
     }
 
+    /** Up to [maxSize] bytes from the oldest unacknowledged one, for a retransmission. */
+    @Synchronized
+    fun unackedData(maxSize: Int): ByteArray =
+        received.copyOfRange(receivedStart, receivedStart + minOf(maxSize, sentEnd - receivedStart))
+
+    /** The app acknowledged [n] more bytes: they are dropped. */
+    @Synchronized
+    fun ackReceivedData(n: Int) {
+        receivedStart += n.coerceIn(0, sentEnd - receivedStart)
+        if (receivedStart == receivedEnd) {
+            receivedStart = 0
+            sentEnd = 0
+            receivedEnd = 0
+        }
+    }
+
+    /** Bytes sent to the app and not acknowledged yet. */
+    @Synchronized
+    fun unackedCount(): Int = sentEnd - receivedStart
+
+    /** Everything held for the app, sent or not: what the upstream reads wait on. */
+    @Synchronized
+    fun bufferedCount(): Int = receivedEnd - receivedStart
+
     /**
-     * buffer has more data for vpn client
+     * buffer has more data for vpn client (not sent yet)
      */
     @Synchronized
-    fun hasReceivedData(): Boolean = receivedEnd > receivedStart
+    fun hasReceivedData(): Boolean = receivedEnd > sentEnd
 
     fun hasDataToSend(): Boolean {
         return sendingStream.size() > 0

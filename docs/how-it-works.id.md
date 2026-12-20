@@ -16,9 +16,10 @@ app ◄── TUN ◄── pipeline Inbound  ◄──┘
 
 ### Perbedaan dari clumsy
 
-- **TCP inbound tidak benar-benar dibuang.** Stack ini tidak bisa retransmit ke aplikasi, jadi paket TCP
-  inbound yang "hilang" (drop, drop throttled, tamper tanpa checksum) dikirim terlambat, setelah jeda
-  retransmit sungguhan (RTO 200 ms, berlipat tiap kali hilang lagi). Efeknya sama bagi aplikasi.
+- **TCP inbound tidak benar-benar dibuang.** Paket TCP inbound yang "hilang" (drop, drop throttled,
+  tamper tanpa checksum) dikirim terlambat, setelah jeda retransmit sungguhan (RTO 200 ms, berlipat
+  tiap kali hilang lagi). Efeknya sama bagi aplikasi. (Stack-nya sendiri mengikuti window aplikasi
+  dan me-retransmit yang dibuang kernel aplikasi.)
   Paket outbound dan UDP tetap benar-benar dibuang.
 - **Bandwidth** memakai antrean (pacing), bukan drop.
 - Tamper tanpa *Redo checksum* pada arah outbound = drop (penerima asli akan membuangnya).

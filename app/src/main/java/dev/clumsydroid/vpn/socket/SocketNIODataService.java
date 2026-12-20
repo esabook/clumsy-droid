@@ -5,6 +5,7 @@ import android.util.Log;
 
 import dev.clumsydroid.impair.Pipeline;
 import dev.clumsydroid.vpn.Connection;
+import dev.clumsydroid.vpn.TcpSender;
 import dev.clumsydroid.vpn.TagKt;
 
 import java.io.IOException;
@@ -42,15 +43,16 @@ public class SocketNIODataService implements Runnable {
 
 	private volatile boolean shutdown = false;
 
-	/** Run about once a second on this thread (ConnectionHandler.sweep). */
-	private volatile Runnable maintenance;
-	private long lastMaintenance = 0;
+	/**
+	 * Run on this thread every turn (ConnectionHandler.tick: retransmission timers, the sweep);
+	 * returns how long the loop may sleep.
+	 */
+	private volatile java.util.function.LongSupplier maintenance;
+	private long sleepAtMost = 1000;
 
-	public void setMaintenance(Runnable task) {
+	public void setMaintenance(java.util.function.LongSupplier task) {
 		maintenance = task;
 	}
-
-	private static final long MAINTENANCE_MS = 1000;
 
 	
 	public SocketNIODataService(ClientPacketWriter clientPacketWriter, Pipeline inbound) throws IOException {
@@ -137,8 +139,8 @@ public class SocketNIODataService implements Runnable {
 		while(!shutdown){
 			// Release the inbound packets that are due; sleep until the next one at most.
 			long wait = inbound.drain();
-			// Wake at least once a second for the maintenance.
-			if (wait < 0 || wait > MAINTENANCE_MS) wait = MAINTENANCE_MS;
+			// Wake for the maintenance when it is due.
+			if (wait < 0 || wait > sleepAtMost) wait = sleepAtMost;
 			try {
 				nioSelectionLock.lockInterruptibly();
 				if (wait == 0) {
@@ -166,16 +168,6 @@ public class SocketNIODataService implements Runnable {
 				break;
 			}
 
-			long now = System.currentTimeMillis();
-			Runnable task = maintenance;
-			if (task != null && now - lastMaintenance >= MAINTENANCE_MS) {
-				lastMaintenance = now;
-				try {
-					task.run();
-				} catch (RuntimeException e) {
-					Log.w(TAG, "maintenance failed", e);
-				}
-			}
 
 			// A lock here makes it possible to reliably grab the selection lock above
 			nioHandlingLock.lock();
@@ -204,6 +196,16 @@ public class SocketNIODataService implements Runnable {
 				}
 			} finally {
 				nioHandlingLock.unlock();
+			}
+
+			java.util.function.LongSupplier task = maintenance;
+			if (task != null) {
+				try {
+					sleepAtMost = task.getAsLong();
+				} catch (RuntimeException e) {
+					Log.w(TAG, "maintenance failed", e);
+					sleepAtMost = 1000;
+				}
 			}
 		}
 		Log.i(TAG, "NIO selector shutdown");
@@ -252,7 +254,11 @@ public class SocketNIODataService implements Runnable {
 	private void processConnectedSelection(SelectionKey key, Connection connection) {
 		// Whilst connected, we always want READ and not CONNECT events
 		connection.unsubscribeKey(SelectionKey.OP_CONNECT);
-		if (!connection.getServerFin()) connection.subscribeKey(SelectionKey.OP_READ);
+		if (connection.getChannel() instanceof SocketChannel) {
+			TcpSender.INSTANCE.updateReads(connection);
+		} else {
+			connection.subscribeKey(SelectionKey.OP_READ);
+		}
 		processSelectorRead(key, connection);
 		processPendingWrite(key, connection);
 	}

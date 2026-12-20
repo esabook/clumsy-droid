@@ -30,7 +30,7 @@ object TCPPacketFactory {
 
         val flags = byteBuffer.get().toInt()
 
-        val window = byteBuffer.short.toInt()
+        val window = byteBuffer.short.toInt() and 0xFFFF
         val checksum = byteBuffer.short.toInt()
         val urgentPointer = byteBuffer.short.toInt()
 
@@ -206,8 +206,12 @@ object TCPPacketFactory {
 
         // Our MSS: without it the client falls back to 536 (IPv4) / 1220 (IPv6) byte segments.
         val mss = TunThread.MTU - ip.getIPHeaderLength() - 20
-        tcp.dataOffset = 6
-        tcp.options = byteArrayOf(2, 4, (mss shr 8).toByte(), mss.toByte())
+        // Window scale, when the client offers it: its receive window may then pass 64 KB (we
+        // send within it, see TcpSender). Ours is shift 0: our window fields mean what they say.
+        val scaled = tcpHeader.windowScaleOption() >= 0
+        tcp.dataOffset = if (scaled) 7 else 6
+        tcp.options = if (scaled) byteArrayOf(2, 4, (mss shr 8).toByte(), mss.toByte(), 1, 3, 3, 0)
+        else byteArrayOf(2, 4, (mss shr 8).toByte(), mss.toByte())
         ip.totalLength = ip.getIPHeaderLength() + tcp.getTCPHeaderLength()
 
         return Packet(ip, tcp, createPacketData(ip, tcp, null))

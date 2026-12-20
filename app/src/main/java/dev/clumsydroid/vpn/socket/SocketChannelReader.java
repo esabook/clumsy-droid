@@ -6,6 +6,7 @@ import android.util.Log;
 
 import dev.clumsydroid.vpn.Connection;
 import dev.clumsydroid.vpn.TagKt;
+import dev.clumsydroid.vpn.TcpSender;
 import dev.clumsydroid.vpn.transport.protocol.IPHeader;
 import dev.clumsydroid.vpn.transport.protocol.TCPHeader;
 import dev.clumsydroid.vpn.transport.protocol.TCPPacketFactory;
@@ -49,10 +50,11 @@ class SocketChannelReader {
             return;
         }
 
-        // Resubscribe to reads, so that we're triggered again if more data arrives later;
-        // not after the end of the stream (it would fire at once, for ever).
-        if (connection.getServerFin()) {
-            connection.unsubscribeKey(SelectionKey.OP_READ);
+        // Resubscribe to reads, so that we're triggered again if more data arrives later; for
+        // TCP not after the end of the stream (it would fire at once, for ever) nor while the
+        // data held for the app is at its limit.
+        if (channel instanceof SocketChannel) {
+            TcpSender.INSTANCE.updateReads(connection);
         } else {
             connection.subscribeKey(SelectionKey.OP_READ);
         }
@@ -93,11 +95,14 @@ class SocketChannelReader {
         buffer.clear();
         int len;
 
-        if (connection.getServerFin()) {
+        if (connection.getUpEof()) {
             return;
         }
         try {
             do {
+                if (connection.bufferedCount() >= TcpSender.MAX_BUFFER) {
+                    break; // the app is behind: the socket's own buffer and the server wait
+                }
                 len = channel.read(buffer);
                 if (len > 0) { //-1 mean it reach the end of stream
                     connection.setLastSeen(System.currentTimeMillis());
@@ -106,10 +111,9 @@ class SocketChannelReader {
                 } else if (len == -1) {
                     // The server is done sending. The app may still be (half-close): the
                     // session stays until it closes too, then afterClientData ends it.
-                    Log.d(TAG, "send FIN to: " + connection);
-                    sendFin(connection);
-                    connection.setSendNext(connection.getSendNext() + 1);
-                    connection.setServerFin(true);
+                    Log.d(TAG, "server done: " + connection);
+                    connection.setUpEof(true);
+                    TcpSender.INSTANCE.pump(connection, writer); // the FIN, after the data
                     connection.afterClientData();
                 }
             } while (len > 0);
@@ -126,60 +130,8 @@ class SocketChannelReader {
     }
 
     private void sendToRequester(ByteBuffer buffer, int dataSize, @NonNull Connection connection) {
-        // Last piece of data is usually smaller than MAX_RECEIVE_BUFFER_SIZE. We use this as a
-        // trigger to set PSH on the resulting TCP packet that goes to the VPN.
-        connection.setHasReceivedLastSegment(dataSize < Constant.MAX_RECEIVE_BUFFER_SIZE);
-
         connection.addReceivedData(buffer.array(), 0, dataSize);
-        //pushing all data to vpn client
-        while (connection.hasReceivedData()) {
-            pushDataToClient(connection);
-        }
-    }
-
-    /**
-     * create packet data and send it to VPN client
-     */
-    private void pushDataToClient(@NonNull Connection connection) {
-        if (!connection.hasReceivedData()) {
-            //no data to send
-            Log.d(TAG, "no data for vpn client");
-        }
-
-        IPHeader ipHeader = connection.getLastIpHeader();
-        TCPHeader tcpheader = connection.getLastTcpHeader();
-        // Payload per segment: the MSS agreed in replySynAck.
-        int max = connection.getMaxSegmentSize();
-        if (max < 1) {
-            max = 536;
-        }
-
-        byte[] packetBody = connection.getReceivedData(max);
-        if (packetBody != null && packetBody.length > 0) {
-            long unAck = connection.getSendNext();
-            long nextUnAck = connection.getSendNext() + packetBody.length;
-            connection.setSendNext((int) nextUnAck);
-            //we need this data later on for retransmission
-//            connection.setUnackData(packetBody);
-//            connection.setResendPacketCounter(0);
-
-            byte[] data = TCPPacketFactory.createResponsePacketData(ipHeader,
-                    tcpheader, packetBody, connection.getHasReceivedLastSegment(),
-                    connection.getRecSequence(), (int) unAck,
-                    connection.getTimestampSender(), connection.getTimestampReplyTo());
-
-            writer.write(data);
-        }
-    }
-
-    private void sendFin(Connection connection) {
-        final IPHeader ipHeader = connection.getLastIpHeader();
-        final TCPHeader tcpheader = connection.getLastTcpHeader();
-        final byte[] data = TCPPacketFactory.INSTANCE.createFinData(ipHeader, tcpheader,
-                connection.getRecSequence(), connection.getSendNext(),
-                connection.getTimestampSender(), connection.getTimestampReplyTo());
-
-        writer.write(data);
+        TcpSender.INSTANCE.pump(connection, writer);
     }
 
     private void readUDP(Connection connection) {

@@ -144,6 +144,23 @@ class TCPHeader(
         )
     }
 
+    /** The window scale option of a SYN (its shift, at most 14), or -1 if it has none. */
+    fun windowScaleOption(): Int {
+        val o = options ?: return -1
+        var i = 0
+        while (i < o.size) {
+            val kind = o[i].toInt() and 0xFF
+            if (kind == 0) break
+            if (kind == 1) { i++; continue }
+            if (i + 1 >= o.size) break
+            val len = o[i + 1].toInt() and 0xFF
+            if (len < 2) break
+            if (kind == 3 && len == 3 && i + 2 < o.size) return minOf(o[i + 2].toInt() and 0xFF, 14)
+            i += len
+        }
+        return -1
+    }
+
     /** The MSS option of a SYN, or 0 if it has none. Reads the options without keeping state. */
     fun mssOption(): Int {
         val o = options ?: return 0
