@@ -901,6 +901,78 @@ mod tests {
         e.stop();
     }
 
+    /// Host CPU per MB of a download through the whole loop (Stack, no function on), to compare
+    /// the loop before and after a change. The CPU is the process's (loop, server and the
+    /// hand-written client together), so only the comparison means anything, not the number.
+    /// `cargo test --release --lib -- --ignored --nocapture loop_cpu_per_mb`
+    #[test]
+    #[ignore]
+    fn loop_cpu_per_mb() {
+        use crate::net::{Out, Stack, ACK, SYN};
+        use std::io::Write;
+        use std::net::{SocketAddr, TcpListener};
+        const SIZE: usize = 200 << 20;
+        fn cpu_ms() -> f64 {
+            let mut u: libc::rusage = unsafe { std::mem::zeroed() };
+            unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut u) };
+            let t = |v: libc::timeval| v.tv_sec as f64 * 1e3 + v.tv_usec as f64 / 1e3;
+            t(u.ru_utime) + t(u.ru_stime)
+        }
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let to = server.local_addr().unwrap();
+        let srv = std::thread::spawn(move || {
+            let (mut c, _) = server.accept().unwrap();
+            let chunk = vec![7u8; 1 << 20];
+            for _ in 0..SIZE >> 20 {
+                c.write_all(&chunk).unwrap();
+            }
+        });
+        let (app, tun) = tun_pair();
+        let e = Engine::new(Config::default()).unwrap();
+        e.start_with(tun, Stack::new(Box::new(|_| true)), 1).unwrap();
+        let me: SocketAddr = "10.111.222.1:40101".parse().unwrap();
+        let seg = |seq: u32, ack: u32, flags: u8, opts: &[u8]| {
+            let mut o = Out::default();
+            o.tcp(me, to, seq, ack, flags, 512, opts, &[]); // 512 << 7 = 64 KB: fits the socketpair buffer
+            o.packets.remove(0)
+        };
+        let (cpu0, t0) = (cpu_ms(), Instant::now());
+        send(&app, &seg(1, 0, SYN, &[2, 4, 0x05, 0xB4, 1, 3, 3, 7]));
+        let synack = recv_all(&app, Duration::from_millis(500), t0);
+        let mut ack = u32::from_be_bytes(synack[0].1[24..28].try_into().unwrap()).wrapping_add(1);
+        send(&app, &seg(2, ack, ACK, &[]));
+        let mut got = 0usize;
+        let mut buf = [0u8; 2048];
+        while got < SIZE && t0.elapsed() < Duration::from_secs(60) {
+            let mut pfd = libc::pollfd { fd: app.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+            if unsafe { libc::poll(&mut pfd, 1, 100) } <= 0 {
+                send(&app, &seg(2, ack, ACK, &[]));
+                continue;
+            }
+            // Everything that is there, then one ACK for all of it.
+            loop {
+                let n = unsafe { libc::recv(app.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len(), libc::MSG_DONTWAIT) };
+                if n <= 0 {
+                    break;
+                }
+                let p = &buf[..n as usize];
+                let seq = u32::from_be_bytes(p[24..28].try_into().unwrap());
+                let data = p.len() - 20 - (p[32] >> 4) as usize * 4;
+                if data > 0 && seq == ack {
+                    got += data;
+                    ack = ack.wrapping_add(data as u32);
+                }
+            }
+            send(&app, &seg(2, ack, ACK, &[]));
+        }
+        let (cpu, wall) = (cpu_ms() - cpu0, t0.elapsed());
+        assert_eq!(got, SIZE);
+        srv.join().unwrap();
+        e.stop();
+        let mb = (SIZE >> 20) as f64;
+        println!("loop_cpu_per_mb: {:.1} ms CPU/MB, {:.0} MB/s", cpu / mb, mb / wall.as_secs_f64());
+    }
+
     #[test]
     fn capture_and_counts_for_the_report() {
         let dir = std::env::temp_dir().join(format!("clumsy-cap-{}", std::process::id()));
