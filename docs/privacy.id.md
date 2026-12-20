@@ -4,10 +4,12 @@
 
 Clumsy bekerja di ponsel Anda. Trafik yang diganggunya tidak pernah dikirim ke tempat lain.
 
-## Data penggunaan (opt-in)
+## Improvement program (opt-in)
 
-Saat pertama dibuka, Clumsy bertanya apakah boleh mengirim laporan crash dan ringkasan sesi. Ini
-mati kecuali Anda mengetuk SHARE, dan bisa diubah kapan saja di **Profiles → Usage data**.
+Saat pertama dibuka, Clumsy bertanya apakah Anda mau ikut improvement program: mengirim laporan
+crash dan ringkasan sesi ke pengembang untuk membantu membuat Clumsy lebih baik. Ini mati kecuali
+Anda mengetuk SHARE, dan bisa diubah kapan saja di **Profiles → Improvement program** atau di
+**About & help**.
 Mematikannya juga menghapus data yang belum terkirim. Build tanpa server penggunaan (misalnya
 build dari source) tidak bertanya dan tidak mengirim apa pun.
 

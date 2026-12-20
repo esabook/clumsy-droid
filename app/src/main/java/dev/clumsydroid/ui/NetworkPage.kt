@@ -183,12 +183,12 @@ fun NetworkPage(
             }
             if (dev.clumsydroid.usage.Usage.available) {
                 val usage by dev.clumsydroid.usage.Usage.consent.collectAsState()
-                PageGroup("Usage data", USAGE_SUMMARY) {
+                PageGroup(IMPROVEMENT_PROGRAM, USAGE_SUMMARY) {
                     val toggleUsage = { Settings.setUsage(context, usage != true) }
-                    ListRow("Share crash reports and session summaries",
-                        if (usage == true) "On · turning it off deletes what is not sent yet" else "Off",
+                    ListRow(IMPROVEMENT_PROGRAM,
+                        IMPROVEMENT_TEXT + if (usage == true) " · on; turning it off deletes what is not sent yet" else " · off",
                         usage == true, toggleUsage) {
-                        HwSwitch(usage == true, false, "Share usage data", toggleUsage)
+                        HwSwitch(usage == true, false, IMPROVEMENT_PROGRAM, toggleUsage)
                     }
                 }
             }

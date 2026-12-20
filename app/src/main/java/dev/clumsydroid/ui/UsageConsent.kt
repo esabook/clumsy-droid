@@ -28,6 +28,12 @@ const val PRIVACY_URL = "https://github.com/esabook/clumsy-droid/blob/main/docs/
 /** What usage data holds, in the words of docs/privacy.md. */
 const val USAGE_SUMMARY = "When you stop the VPN, Clumsy sends a summary of the session."
 
+/** The opt-in usage data's name in the app, as Firefox words its own. */
+const val IMPROVEMENT_PROGRAM = "Improvement program"
+
+/** What taking part means, in one sentence. */
+const val IMPROVEMENT_TEXT = "Shares crash reports and session summaries with the developer to help make Clumsy better"
+
 /**
  * Asked once, on first start, when the build has a usage server. Both answers are one tap, and
  * the dialog cannot be dismissed without one; the choice can be changed later in Profiles.
@@ -42,15 +48,15 @@ fun UsageConsentDialog(onAnswer: (Boolean) -> Unit) {
                 .verticalScroll(rememberScrollState()).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("Help improve Clumsy?", color = Hw.Text, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-            Text("Share crash reports and session summaries, so the next work goes where it helps: " +
+            Text("Join the improvement program?", color = Hw.Text, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Text("$IMPROVEMENT_TEXT, so the next work goes where it helps: " +
                 "web, email, UDP, scenarios or repeating actions.", color = Hw.Text, fontSize = 14.sp)
             Text(USAGE_SUMMARY, color = Hw.TextDim, fontSize = 13.sp)
             Text("What is sent, exactly", color = Hw.Accent, fontSize = 13.sp, fontWeight = FontWeight.Bold,
                 modifier = Modifier.clickable {
                     runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(PRIVACY_URL))) }
                 }.padding(vertical = 4.dp))
-            Text("Off unless you agree. Change it any time under Profiles → Usage data.", color = Hw.TextDim, fontSize = 12.sp)
+            Text("Off unless you agree. Change it any time under Profiles → $IMPROVEMENT_PROGRAM, or in About & help.", color = Hw.TextDim, fontSize = 12.sp)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, androidx.compose.ui.Alignment.End)) {
                 HwKey("NO THANKS", false, { onAnswer(false) }, led = false, fontSize = 11.sp, hPad = 14.dp, height = 36.dp)
                 HwKey("SHARE", false, { onAnswer(true) }, led = false, fontSize = 11.sp, hPad = 18.dp, height = 36.dp)
