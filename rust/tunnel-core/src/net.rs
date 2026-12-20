@@ -127,6 +127,11 @@ pub trait FlowHooks: Send + 'static {
     fn on_open(&mut self, _flow: &Flow, _now: u64) -> Verdict {
         Verdict::Allow
     }
+    /// A TCP flow's socket to the server connected (the app is sent its SYN-ACK).
+    /// `fd` stays open until [`FlowHooks::on_close`] for this flow has returned, so the hooks
+    /// may keep it until then to read the connection's state (`TCP_INFO`) or set its options
+    /// (`SO_RCVBUF`, ...). They must not close it, nor read or write data on it.
+    fn on_connected(&mut self, _flow: &Flow, _fd: RawFd, _now: u64) {}
     /// How many bytes the stack may read from the server of a TCP flow now (the stack never
     /// reads more than its own per-turn budget either). 0 leaves the server's data in the
     /// socket, so TCP slows the server down; say in [`FlowHooks::wake_in_ms`] when to ask again.
@@ -898,8 +903,8 @@ impl<H: FlowHooks> Stack<H> {
             if off == 0 {
                 // The app gave up: reset upstream as well.
                 let s = self.tcp.remove(&key).unwrap();
-                abort(s.fd);
                 self.hooks.on_close(&Flow::tcp(key));
+                abort(s.fd);
             } else if (off as usize) < UP_BUF && s.open {
                 let seq = s.snd_nxt;
                 s.segment(&mut self.out, seq, ACK, &[]);
@@ -997,19 +1002,21 @@ impl<H: FlowHooks> Stack<H> {
         let Some(s) = self.tcp.get_mut(&key) else { return };
         if broken {
             s.rst(&mut self.out);
-            if let Some(s) = self.tcp.remove(&key) {
+            let s = self.tcp.remove(&key);
+            self.hooks.on_close(&Flow::tcp(key));
+            if let Some(s) = s {
                 abort(s.fd);
             }
-            self.hooks.on_close(&Flow::tcp(key));
         } else if s.done() {
             if s.need_ack {
                 let seq = s.snd_nxt;
                 s.segment(&mut self.out, seq, ACK, &[]);
             }
             let isn = s.client_isn;
-            self.tcp.remove(&key);
+            let s = self.tcp.remove(&key);
             self.closed.insert(key, (self.clock.elapsed().as_millis() as u64, isn));
             self.hooks.on_close(&Flow::tcp(key));
+            drop(s); // the socket closes after on_close (FlowHooks::on_connected)
         } else if s.need_ack {
             self.acks.push(key);
         }
@@ -1074,6 +1081,7 @@ impl<H: FlowHooks> Stack<H> {
         };
         if connected {
             s.open_with(&mut self.out, s.last_seen);
+            self.hooks.on_connected(&Flow::tcp(key), s.fd.as_raw_fd(), now);
         }
         self.tcp.insert(key, s);
     }
@@ -1087,12 +1095,14 @@ impl<H: FlowHooks> Stack<H> {
             if so_error(&s.fd) == 0 {
                 let now = self.clock.elapsed().as_millis() as u64;
                 s.open_with(&mut self.out, now);
+                self.hooks.on_connected(&Flow::tcp(key), s.fd.as_raw_fd(), now);
             } else {
                 // Refused or unreachable: what the client would see without the tunnel.
                 let (client, remote, ack) = (s.client, s.remote, s.rcv_nxt);
                 self.out.tcp(remote, client, 0, ack, RST | ACK, 0, &[], &[]);
-                self.tcp.remove(&key);
+                let s = self.tcp.remove(&key);
                 self.hooks.on_close(&Flow::tcp(key));
+                drop(s);
             }
             return;
         }
@@ -1124,8 +1134,8 @@ impl<H: FlowHooks> Stack<H> {
     fn reset_all(&mut self) {
         for (key, s) in self.tcp.drain() {
             s.rst(&mut self.out);
-            abort(s.fd);
             self.hooks.on_close(&Flow::tcp(key));
+            abort(s.fd);
         }
         for (key, _) in self.udp.drain() {
             self.hooks.on_close(&Flow::udp(key));
@@ -1928,6 +1938,22 @@ mod tests {
         refuse: Option<(u16, Verdict)>,
         /// None: no limit. Spent by what is read.
         budget: Option<usize>,
+        /// Upstream sockets as connected (with their own address), and at each TCP close
+        /// whether that socket was still open.
+        connected: Vec<(Flow, RawFd, Option<SocketAddr>)>,
+        open_at_close: Vec<bool>,
+    }
+
+    /// The socket's own address (it stays after the connection ends, until the fd closes).
+    fn own(fd: RawFd) -> Option<SocketAddr> {
+        let mut ss: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
+        let mut len = std::mem::size_of_val(&ss) as libc::socklen_t;
+        let r = unsafe { libc::getsockname(fd, (&mut ss as *mut libc::sockaddr_storage).cast(), &mut len) };
+        if r != 0 || ss.ss_family != libc::AF_INET as libc::sa_family_t {
+            return None;
+        }
+        let a: libc::sockaddr_in = unsafe { std::ptr::read((&ss as *const libc::sockaddr_storage).cast()) };
+        Some(SocketAddr::new(std::net::Ipv4Addr::from(u32::from_be(a.sin_addr.s_addr)).into(), u16::from_be(a.sin_port)))
     }
 
     impl FlowHooks for Rec {
@@ -1954,8 +1980,14 @@ mod tests {
                 Direction::Outbound => self.bytes_out += n,
             }
         }
+        fn on_connected(&mut self, flow: &Flow, fd: RawFd, _now: u64) {
+            self.connected.push((*flow, fd, own(fd)));
+        }
         fn on_close(&mut self, flow: &Flow) {
             self.closed.push(*flow);
+            if let Some(&(_, fd, at)) = self.connected.iter().find(|c| c.0 == *flow) {
+                self.open_at_close.push(at.is_some() && own(fd) == at);
+            }
         }
         fn wake_in_ms(&self, _now: u64) -> Option<u64> {
             (self.budget == Some(0)).then_some(50)
@@ -2030,6 +2062,31 @@ mod tests {
         assert_eq!(h.closed, [tcp, udp], "one close per flow");
         assert_eq!(h.bytes_out, 5 + 4);
         assert_eq!(h.bytes_in, 15 + 4);
+        assert_eq!(h.connected.iter().map(|c| c.0).collect::<Vec<_>>(), [tcp], "TCP only");
+        assert_eq!(h.open_at_close, [true], "the socket outlives on_close");
+    }
+
+    #[test]
+    fn a_reset_flows_socket_is_still_open_in_on_close() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = server.local_addr().unwrap();
+        let srv = std::thread::spawn(move || {
+            let held: Vec<_> = (0..2).map(|_| server.accept().unwrap().0).collect();
+            held
+        });
+        let mut s = hooked(Rec::default());
+        let mut a = App::new(40030, addr);
+        let mut b = App::new(40031, addr);
+        a.connect(&mut s);
+        b.connect(&mut s);
+        a.send(&mut s, RST, &[], &[]); // the app gives up
+        turn(&mut s, 0);
+        s.cut_all(); // the device changes network
+        drop(srv.join().unwrap());
+        let h = s.hooks();
+        assert_eq!(h.connected.len(), 2);
+        assert_eq!(h.closed.len(), 2);
+        assert_eq!(h.open_at_close, [true, true]);
     }
 
     #[test]
