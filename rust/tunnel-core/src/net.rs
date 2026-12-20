@@ -147,9 +147,20 @@ pub trait FlowHooks: Send + 'static {
     /// How many bytes the stack may read from the server of a TCP flow now (the stack never
     /// reads more than its own per-turn budget either). 0 leaves the server's data in the
     /// socket, so TCP slows the server down; say in [`FlowHooks::wake_in_ms`] when to ask again.
+    /// For a UDP flow: how many bytes of datagrams from the server the app may get now; the
+    /// rest are read and dropped (a policer: QUIC slows down on loss), and reported to
+    /// [`FlowHooks::on_dropped`].
     fn read_budget(&mut self, _flow: &Flow, _now: u64) -> usize {
         usize::MAX
     }
+    /// How many bytes the stack may write to the server of a TCP flow now. 0 keeps the app's
+    /// data in the stack's buffer, whose window to the app then closes, so the app slows down;
+    /// say in [`FlowHooks::wake_in_ms`] when to ask again.
+    fn write_budget(&mut self, _flow: &Flow, _now: u64) -> usize {
+        usize::MAX
+    }
+    /// Bytes of datagrams from the server dropped for want of a read budget.
+    fn on_dropped(&mut self, _flow: &Flow, _n: usize, _now: u64) {}
     /// Bytes that went through: written to the server (outbound) or read from it (inbound).
     fn on_bytes(&mut self, _flow: &Flow, _dir: Direction, _n: usize, _now: u64) {}
     fn on_close(&mut self, _flow: &Flow) {}
@@ -747,10 +758,11 @@ impl Tcp {
 
     /// Writes what the client sent upstream; how much it wrote. Err: the upstream socket is
     /// broken.
-    fn flush_up(&mut self) -> io::Result<usize> {
+    fn flush_up(&mut self, budget: usize) -> io::Result<usize> {
         let mut written = 0;
-        while self.pending() > 0 {
-            let n = send(&self.fd, &self.to_up[self.to_up_at..])?;
+        while self.pending() > 0 && written < budget {
+            let end = self.to_up.len().min(self.to_up_at.saturating_add(budget - written));
+            let n = send(&self.fd, &self.to_up[self.to_up_at..end])?;
             if n == 0 {
                 break;
             }
@@ -1092,7 +1104,8 @@ impl<H: FlowHooks> Stack<H> {
                 s.need_ack = true;
             }
         }
-        let broken = match s.flush_up() {
+        let budget = self.hooks.write_budget(&Flow::tcp(key), now);
+        let broken = match s.flush_up(budget) {
             Ok(n) => {
                 if n > 0 {
                     self.hooks.on_bytes(&Flow::tcp(key), Direction::Outbound, n, now);
@@ -1227,7 +1240,7 @@ impl<H: FlowHooks> Stack<H> {
         let now = self.clock.elapsed().as_millis() as u64;
         let mut broken = false;
         if revents & libc::POLLOUT != 0 {
-            match s.flush_up() {
+            match s.flush_up(self.hooks.write_budget(&flow, now)) {
                 Ok(0) => {}
                 Ok(n) => self.hooks.on_bytes(&flow, Direction::Outbound, n, now),
                 Err(_) => broken = true,
@@ -1321,13 +1334,23 @@ impl<H: FlowHooks> Stack<H> {
     fn udp_ready(&mut self, key: Key) {
         let Some(u) = self.udp.get_mut(&key) else { return };
         let now = self.clock.elapsed().as_millis() as u64;
+        let flow = Flow::udp(key);
         let mut budget = READ_BUDGET;
+        let mut allowed = self.hooks.read_budget(&flow, now);
         while budget > 0 {
             match recv(&u.fd, &mut self.buf) {
                 Ok(Some(n)) => {
                     budget = budget.saturating_sub(n.max(1));
+                    if n > allowed {
+                        // Over the hooks' budget: dropped, and the rest of this turn's too, so
+                        // a smaller datagram does not overtake.
+                        allowed = 0;
+                        self.hooks.on_dropped(&flow, n, now);
+                        continue;
+                    }
+                    allowed -= n;
                     if n > 0 {
-                        self.hooks.on_bytes(&Flow::udp(key), Direction::Inbound, n, now);
+                        self.hooks.on_bytes(&flow, Direction::Inbound, n, now);
                     }
                     // Too big for the tunnel in one piece: the app's stack would get a fragment
                     // train we do not make. Rare (DNS over UDP stays small); dropped.
@@ -1511,7 +1534,8 @@ impl<H: FlowHooks> Network for Stack<H> {
                 // No budget: the server's data waits in the socket (FlowHooks::wake_in_ms says
                 // when to look again).
                 let read = s.wants_read() && self.hooks.read_budget(&Flow::tcp(*k), now) > 0;
-                (if read { libc::POLLIN } else { 0 }) | (if s.pending() > 0 { libc::POLLOUT } else { 0 })
+                let write = s.pending() > 0 && self.hooks.write_budget(&Flow::tcp(*k), now) > 0;
+                (if read { libc::POLLIN } else { 0 }) | (if write { libc::POLLOUT } else { 0 })
             };
             // Nothing wanted: leave it out, or a hung-up socket would wake the loop forever.
             if events != 0 {
@@ -2075,6 +2099,9 @@ mod tests {
         refuse: Option<(u16, Verdict)>,
         /// None: no limit. Spent by what is read.
         budget: Option<usize>,
+        /// The same for what is written to the server.
+        write_budget: Option<usize>,
+        dropped: usize,
         /// Upstream sockets as connected (with their own address), and at each TCP close
         /// whether that socket was still open.
         connected: Vec<(Flow, RawFd, Option<SocketAddr>)>,
@@ -2111,6 +2138,12 @@ mod tests {
         fn read_budget(&mut self, _flow: &Flow, _now: u64) -> usize {
             self.budget.unwrap_or(usize::MAX)
         }
+        fn write_budget(&mut self, _flow: &Flow, _now: u64) -> usize {
+            self.write_budget.unwrap_or(usize::MAX)
+        }
+        fn on_dropped(&mut self, _flow: &Flow, n: usize, _now: u64) {
+            self.dropped += n;
+        }
         fn on_bytes(&mut self, _flow: &Flow, dir: Direction, n: usize, _now: u64) {
             match dir {
                 Direction::Inbound => {
@@ -2119,7 +2152,12 @@ mod tests {
                         *b -= n;
                     }
                 }
-                Direction::Outbound => self.bytes_out += n,
+                Direction::Outbound => {
+                    self.bytes_out += n;
+                    if let Some(b) = &mut self.write_budget {
+                        *b -= n;
+                    }
+                }
             }
         }
         fn take_verdicts(&mut self, _now: u64, out: &mut Vec<(Flow, Verdict)>) {
@@ -2135,7 +2173,7 @@ mod tests {
             }
         }
         fn wake_in_ms(&self, _now: u64) -> Option<u64> {
-            (self.budget == Some(0)).then_some(50)
+            (self.budget == Some(0) || self.write_budget == Some(0)).then_some(50)
         }
     }
 
@@ -2329,6 +2367,65 @@ mod tests {
         assert_eq!(h.connected.len(), 2);
         assert_eq!(h.closed.len(), 2);
         assert_eq!(h.open_at_close, [true, true]);
+    }
+
+    #[test]
+    fn no_write_budget_keeps_the_apps_data_in_the_stack() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = server.local_addr().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let srv = std::thread::spawn(move || {
+            let (mut c, _) = server.accept().unwrap();
+            let mut buf = [0u8; 8192];
+            while let Ok(n @ 1..) = c.read(&mut buf) {
+                tx.send(n).unwrap();
+            }
+        });
+        let mut s = hooked(Rec { write_budget: Some(0), ..Rec::default() });
+        let mut app = App::new(40025, addr);
+        app.connect(&mut s);
+        app.send(&mut s, ACK | PSH, &[], &[5u8; 5000]);
+        let mut server_got = 0;
+        let mut run = |s: &mut Stack<Rec>, turns: usize| {
+            for _ in 0..turns {
+                turn(s, 20);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            server_got += rx.try_iter().sum::<usize>();
+            server_got
+        };
+        assert_eq!(run(&mut s, 5), 0, "nothing written without a budget");
+        assert!(s.wake_in_ms().is_some_and(|w| w <= 50));
+        s.hooks_mut().write_budget = Some(2000);
+        assert_eq!(run(&mut s, 5), 2000, "exactly the budget");
+        assert_eq!(s.hooks().bytes_out, 2000);
+        s.hooks_mut().write_budget = None;
+        assert_eq!(run(&mut s, 5), 5000, "the rest once allowed");
+        drop(s);
+        srv.join().unwrap();
+    }
+
+    #[test]
+    fn udp_over_the_read_budget_is_dropped() {
+        let echo = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let to = echo.local_addr().unwrap();
+        let srv = std::thread::spawn(move || {
+            let mut b = [0u8; 100];
+            let (_, from) = echo.recv_from(&mut b).unwrap();
+            for _ in 0..3 {
+                echo.send_to(&[1u8; 100], from).unwrap();
+            }
+        });
+        let mut s = hooked(Rec { budget: Some(150), ..Rec::default() });
+        let me = SocketAddr::new(APP.parse().unwrap(), 5354);
+        s.send(udp_packet(me, to, b"go"));
+        srv.join().unwrap();
+        let mut got = Vec::new();
+        for _ in 0..5 {
+            got.extend(turn(&mut s, 20));
+        }
+        assert_eq!(got.len(), 1, "one datagram fits the budget");
+        assert_eq!((s.hooks().bytes_in, s.hooks().dropped), (100, 200));
     }
 
     #[test]
