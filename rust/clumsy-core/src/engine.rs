@@ -135,6 +135,30 @@ pub struct Counts {
     pub outbound: DirCounts,
     /// Packets each function acted on, in `Func` order, both directions together.
     pub hits: Vec<u64>,
+    /// For the opt-in usage summary: (packets, bytes) per kind of traffic, in Usage.Kind order
+    /// (web, quic, dns, email, udp_other, tcp_other, icmp), both directions together.
+    pub traffic: Vec<u64>,
+}
+
+/// Kinds of traffic of the usage summary: Usage.kindOf.
+pub const TRAFFIC_KINDS: usize = 7;
+
+/// Usage.kindOf: `port` is the remote one (destination going out, source coming in).
+pub fn traffic_kind(protocol: u8, port: u16) -> usize {
+    match protocol {
+        6 => match port {
+            80 | 443 | 8080 | 8443 => 0,
+            53 | 853 => 2,
+            25 | 110 | 143 | 465 | 587 | 993 | 995 => 3,
+            _ => 5,
+        },
+        17 => match port {
+            443 => 1,
+            53 | 853 | 5353 => 2,
+            _ => 4,
+        },
+        _ => 6,
+    }
 }
 
 /// Everything the UI shows, in one call.
@@ -152,8 +176,9 @@ pub struct Snapshot {
     pub capture_path: Option<String>,
     pub capture_packets: u64,
     pub capture_bytes: u64,
-    /// Recordings ended by the loop itself: the size limit, or a write that failed.
-    pub capture_ended: u64,
+    /// The last recording the loop ended by itself (the size limit, or the disk failed): by
+    /// path, so a late snapshot cannot be taken for the end of a newer recording.
+    pub capture_ended: Option<String>,
 }
 
 #[derive(Default)]
@@ -379,7 +404,9 @@ struct Loop<N> {
     /// Stats as of the last publish, to count what happened since.
     published: [PipeStats; 2],
     recorder: Option<Recorder>,
-    capture_ended: u64,
+    capture_ended: Option<String>,
+    /// (packets, bytes) per [`traffic_kind`] since the last publish.
+    traffic: [u64; 2 * TRAFFIC_KINDS],
 }
 
 /// pcap of the packets where the app meets the tunnel: outgoing as the app sent them, incoming
@@ -451,7 +478,8 @@ impl<N: Network> Loop<N> {
             ipv6_upstream: false,
             published: [PipeStats::default(), PipeStats::default()],
             recorder: None,
-            capture_ended: 0,
+            capture_ended: None,
+            traffic: [0; 2 * TRAFFIC_KINDS],
         };
         l.set_config(config);
         l
@@ -506,10 +534,11 @@ impl<N: Network> Loop<N> {
                 let _ = r.out.flush();
             }
             // A file that cannot be opened ends the recording at once.
-            match capture.map(Recorder::open) {
-                Some(Ok(r)) => self.recorder = Some(r),
-                Some(Err(_)) => self.capture_ended += 1,
-                None => {}
+            if let Some(path) = capture {
+                match Recorder::open(path.clone()) {
+                    Ok(r) => self.recorder = Some(r),
+                    Err(_) => self.capture_ended = Some(path),
+                }
             }
         }
         *lock(&self.shared.applied) = c.version;
@@ -529,6 +558,11 @@ impl<N: Network> Loop<N> {
     }
 
     fn submit(&mut self, dir: Direction, now: u64, packet: Vec<u8>) {
+        if let Some(r) = filter::remote_of(&packet, dir) {
+            let k = traffic_kind(r.protocol, r.port.unwrap_or(0));
+            self.traffic[2 * k] += 1;
+            self.traffic[2 * k + 1] += packet.len() as u64;
+        }
         self.hosts.observe(&packet, dir);
         let bypass = self.bypass(&packet, dir);
         let p = if dir == Direction::Outbound { &mut self.outbound } else { &mut self.inbound };
@@ -562,7 +596,7 @@ impl<N: Network> Loop<N> {
     fn end_capture(&mut self) {
         if let Some(mut r) = self.recorder.take() {
             let _ = r.out.flush();
-            self.capture_ended += 1;
+            self.capture_ended = Some(r.path);
         }
     }
 
@@ -576,6 +610,11 @@ impl<N: Network> Loop<N> {
             let [pin, pout] = &self.published;
             c.inbound.add(&self.inbound.stats, pin);
             c.outbound.add(&self.outbound.stats, pout);
+            c.traffic.resize(2 * TRAFFIC_KINDS, 0);
+            for (t, n) in c.traffic.iter_mut().zip(&self.traffic) {
+                *t += n;
+            }
+            self.traffic = [0; 2 * TRAFFIC_KINDS];
             c.hits.resize(FUNC_COUNT, 0);
             for (i, h) in c.hits.iter_mut().enumerate() {
                 *h += self.inbound.stats.hits[i] - pin.hits[i] + self.outbound.stats.hits[i] - pout.hits[i];
@@ -595,7 +634,7 @@ impl<N: Network> Loop<N> {
             capture_path: self.recorder.as_ref().map(|r| r.path.clone()),
             capture_packets: self.recorder.as_ref().map_or(0, |r| r.packets),
             capture_bytes: self.recorder.as_ref().map_or(0, |r| r.bytes),
-            capture_ended: self.capture_ended,
+            capture_ended: self.capture_ended.clone(),
         };
     }
 
@@ -893,6 +932,9 @@ mod tests {
         assert_eq!(c.outbound.hist.iter().sum::<u64>(), 10);
         assert!(c.inbound.delay_ms_max >= 30 && c.inbound.delay_ms_sum >= 300);
         assert_eq!(c.hits[Func::Lag as usize], 20);
+        // udp() goes to port 7777: "udp_other" (index 4), 10 out and 10 back
+        assert_eq!(c.traffic[2 * 4], 20);
+        assert_eq!(c.traffic[2 * 4 + 1], 20 * udp(1).len() as u64);
         assert_eq!(e.take_counts().inbound.sent, 0, "taken: starts over");
         e.stop();
         let _ = std::fs::remove_dir_all(&dir);

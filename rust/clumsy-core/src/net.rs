@@ -53,8 +53,9 @@ pub(crate) const ACK: u8 = 0x10;
 const UP_BUF: usize = 1 << 20;
 /// Our window scale: UP_BUF >> 5 fits in 16 bits.
 const OUR_WS: u8 = 5;
-/// Most data in flight to the client, whatever window it advertises.
-const MAX_IN_FLIGHT: u32 = 8 << 20;
+/// Most data in flight to the client, whatever window it advertises: kept until acknowledged,
+/// so also the most memory a download holds (×2 MB per session; 20 MB/s at 100 ms RTT).
+const MAX_IN_FLIGHT: u32 = 2 << 20;
 /// Most read from one socket per turn, so one busy download does not starve the rest.
 const READ_BUDGET: usize = 256 * 1024;
 const UDP_IDLE_MS: u64 = 120_000;
@@ -62,6 +63,9 @@ const DNS_IDLE_MS: u64 = 10_000;
 const PING_IDLE_MS: u64 = 10_000;
 /// A TCP session that is closing and hears nothing more is forgotten after this.
 const CLOSING_IDLE_MS: u64 = 120_000;
+/// An open TCP session with no traffic either way for this long is reset (Linux keepalive's
+/// default): the app may have died with its RST really dropped on the way out.
+const OPEN_IDLE_MS: u64 = 2 * 3600 * 1000;
 /// Retransmission timeout bounds (RFC 6298; the floor is Linux's, not the RFC's 1 s).
 const MIN_RTO_MS: u64 = 200;
 const MAX_RTO_MS: u64 = 60_000;
@@ -448,6 +452,8 @@ struct Tcp {
     /// When to retransmit (or probe a closed window), if anything is outstanding.
     rtx_at: Option<u64>,
     dupacks: u32,
+    /// The timer has backed off since the last progress: on progress, the RTO is recomputed.
+    backed_off: bool,
     /// Sequence and acknowledgement numbers of the segment that last set the window
     /// (SND.WL1/WL2): an older one, reordered or duplicated on purpose, must not shrink it.
     wl1: u32,
@@ -455,6 +461,10 @@ struct Tcp {
 }
 
 impl Tcp {
+    fn syn_acked(&self) -> bool {
+        self.snd_una != self.our_isn
+    }
+
     fn unacked(&self) -> usize {
         self.sent.len() - self.sent_at
     }
@@ -484,7 +494,9 @@ impl Tcp {
         let wnd = (wnd as u32) << self.client_ws.unwrap_or(0);
         let mut fast = false;
         if seq_lt(self.snd_una, ack) && !seq_lt(self.snd_nxt, ack) {
-            let acked = ack.wrapping_sub(self.snd_una) as usize;
+            // The SYN takes a sequence number but is not in `sent`.
+            let syn = !self.syn_acked() as usize;
+            let acked = ack.wrapping_sub(self.snd_una) as usize - syn;
             self.sent_at += acked.min(self.unacked());
             if self.sent_at == self.sent.len() {
                 self.sent.clear();
@@ -499,9 +511,16 @@ impl Tcp {
             {
                 self.sample_rtt(now.saturating_sub(at) as f64);
                 self.timed = None;
-            } else if self.srtt.is_some() {
-                // progress after a backed-off timeout: back to the estimate
-                self.sample_rtt(self.srtt.unwrap());
+                self.backed_off = false;
+            } else if self.backed_off {
+                // Progress after timeouts: back to the estimate, without a made-up sample.
+                self.backed_off = false;
+                if let Some(srtt) = self.srtt {
+                    let rto = srtt + (4.0 * self.rttvar).max(1.0);
+                    self.rto = (rto as u64).clamp(MIN_RTO_MS, MAX_RTO_MS);
+                } else {
+                    self.rto = INITIAL_RTO_MS;
+                }
             }
             self.dupacks = 0;
             self.rtx_at = (self.in_flight() > 0).then_some(now + self.rto);
@@ -526,7 +545,9 @@ impl Tcp {
     /// Resends the oldest unacknowledged segment, the FIN, or a window probe.
     fn retransmit(&mut self, out: &mut Out) {
         self.timed = None;
-        if self.unacked() > 0 {
+        if !self.syn_acked() {
+            self.syn_ack(out); // the app's ACK of it was lost
+        } else if self.unacked() > 0 {
             let n = self.mss.min(self.unacked());
             let data = self.sent[self.sent_at..self.sent_at + n].to_vec();
             let seq = self.snd_una;
@@ -549,6 +570,7 @@ impl Tcp {
         if self.in_flight() > 0 || self.needs_probe() {
             self.retransmit(out);
             self.rto = (self.rto * 2).min(MAX_RTO_MS);
+            self.backed_off = true;
             self.rtx_at = Some(now + self.rto);
         } else {
             self.rtx_at = None;
@@ -572,7 +594,12 @@ impl Tcp {
     /// nothing is in flight, or the client would wait for data that never comes.
     fn wants_read(&self) -> bool {
         let room = self.room();
-        self.open && !self.up_eof && room > 0 && (room >= self.mss || self.in_flight() == 0)
+        // Not before our SYN is acknowledged: the retransmit buffer starts after it.
+        self.open
+            && self.syn_acked()
+            && !self.up_eof
+            && room > 0
+            && (room >= self.mss || self.in_flight() == 0)
     }
 
     fn window_field(&mut self) -> u16 {
@@ -599,6 +626,14 @@ impl Tcp {
         // The window in a SYN is never scaled.
         let wnd = UP_BUF.min(65535) as u16;
         out.tcp(self.remote, self.client, self.our_isn, self.rcv_nxt, SYN | ACK, wnd, &opts, &[]);
+    }
+
+    /// Sends the SYN-ACK and starts the timer that resends it until the app acknowledges it.
+    fn open_with(&mut self, out: &mut Out, now: u64) {
+        self.open = true;
+        self.syn_ack(out);
+        self.timed = Some((self.our_isn.wrapping_add(1), now));
+        self.rtx_at = Some(now + self.rto);
     }
 
     fn rst(&self, out: &mut Out) {
@@ -672,8 +707,9 @@ impl Tcp {
         Ok(())
     }
 
+    /// Both FINs acknowledged, and everything the app sent written upstream.
     fn done(&self) -> bool {
-        self.client_fin && self.fin_acked
+        self.client_fin && self.fin_acked && self.pending() == 0 && self.up_shut
     }
 
     fn closing(&self) -> bool {
@@ -708,7 +744,7 @@ pub struct Stack {
     protect: Protect,
     tcp: HashMap<Key, Tcp>,
     /// TCP sessions that closed cleanly, and when: see [`TIME_WAIT_MS`].
-    closed: HashMap<Key, u64>,
+    closed: HashMap<Key, (u64, u32)>,
     udp: HashMap<Key, Udp>,
     ping: HashMap<PingKey, Ping>,
     /// Sessions that owe the client an ACK.
@@ -765,18 +801,36 @@ impl Stack {
         let Some(seg) = Seg::parse(b, info) else { return };
         let key = (seg.src, seg.dst);
         if seg.flags & RST != 0 {
-            // The app gave up: reset upstream as well.
-            if let Some(s) = self.tcp.remove(&key) {
+            // RFC 5961: only an RST at exactly the next expected sequence resets; one elsewhere
+            // in the window gets a challenge ACK (the app answers it with an exact RST), and
+            // others (late copies from an earlier connection on these ports) are ignored.
+            let Some(s) = self.tcp.get_mut(&key) else { return };
+            let off = seg.seq.wrapping_sub(s.rcv_nxt);
+            if off == 0 {
+                // The app gave up: reset upstream as well.
+                let s = self.tcp.remove(&key).unwrap();
                 abort(s.fd);
+            } else if (off as usize) < UP_BUF && s.open {
+                let seq = s.snd_nxt;
+                s.segment(&mut self.out, seq, ACK, &[]);
             }
             return;
         }
         if seg.flags & SYN != 0 {
+            let late = self.closed.get(&key).is_some_and(|&(_, isn)| isn == seg.seq);
             match self.tcp.get_mut(&key) {
                 // A retransmitted SYN: our SYN-ACK was lost or is late. While connecting the
                 // SYN-ACK is still to come.
                 Some(s) if s.open && seg.seq == s.client_isn => s.syn_ack(&mut self.out),
+                // A new connection on ports we think are in use (the app's RST was lost): a
+                // challenge ACK makes the app reset the old one, then its next SYN gets through.
+                Some(s) if s.open => {
+                    let seq = s.snd_nxt;
+                    s.segment(&mut self.out, seq, ACK, &[]);
+                }
                 Some(_) => {}
+                // A late copy of the SYN of a connection that has already ended.
+                None if late => {}
                 None if seg.flags & ACK == 0 => {
                     self.closed.remove(&key);
                     self.open_tcp(&seg)
@@ -810,8 +864,10 @@ impl Stack {
         let diff = seg.seq.wrapping_sub(s.rcv_nxt) as i32;
         if diff > 0 {
             // A segment before this one is missing (dropped or reordered on purpose): drop
-            // this one and repeat our ACK, so the client retransmits.
-            s.need_ack = true;
+            // this one and repeat our ACK at once, one per segment, so three of them make the
+            // client retransmit fast.
+            let seq = s.snd_nxt;
+            s.segment(&mut self.out, seq, ACK, &[]);
         } else {
             let behind = diff.unsigned_abs() as usize;
             let mut all_in = true;
@@ -851,8 +907,9 @@ impl Stack {
                 let seq = s.snd_nxt;
                 s.segment(&mut self.out, seq, ACK, &[]);
             }
+            let isn = s.client_isn;
             self.tcp.remove(&key);
-            self.closed.insert(key, self.clock.elapsed().as_millis() as u64);
+            self.closed.insert(key, (self.clock.elapsed().as_millis() as u64, isn));
         } else if s.need_ack {
             self.acks.push(key);
         }
@@ -902,12 +959,12 @@ impl Stack {
             timed: None,
             rtx_at: None,
             dupacks: 0,
+            backed_off: false,
             wl1: seg.seq,
             wl2: isn,
         };
         if connected {
-            s.open = true;
-            s.syn_ack(&mut self.out);
+            s.open_with(&mut self.out, s.last_seen);
         }
         self.tcp.insert(key, s);
     }
@@ -919,8 +976,8 @@ impl Stack {
                 return;
             }
             if so_error(&s.fd) == 0 {
-                s.open = true;
-                s.syn_ack(&mut self.out);
+                let now = self.clock.elapsed().as_millis() as u64;
+                s.open_with(&mut self.out, now);
             } else {
                 // Refused or unreachable: what the client would see without the tunnel.
                 let (client, remote, ack) = (s.client, s.remote, s.rcv_nxt);
@@ -935,6 +992,7 @@ impl Stack {
         }
         if !broken && revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 {
             let now = self.clock.elapsed().as_millis() as u64;
+            s.last_seen = now;
             broken |= s.read_up(&mut self.out, &mut self.buf, now).is_err();
         }
         self.after_tcp(key, broken);
@@ -1056,8 +1114,19 @@ impl Stack {
             now.saturating_sub(u.last_seen) < idle
         });
         self.ping.retain(|_, p| now.saturating_sub(p.last_seen) < PING_IDLE_MS);
-        self.closed.retain(|_, at| now.saturating_sub(*at) < TIME_WAIT_MS);
-        self.tcp.retain(|_, s| !(s.closing() && now.saturating_sub(s.last_seen) >= CLOSING_IDLE_MS));
+        self.closed.retain(|_, (at, _)| now.saturating_sub(*at) < TIME_WAIT_MS);
+        let out = &mut self.out;
+        self.tcp.retain(|_, s| {
+            let idle = now.saturating_sub(s.last_seen);
+            if s.closing() {
+                idle < CLOSING_IDLE_MS
+            } else if idle >= OPEN_IDLE_MS {
+                s.rst(out);
+                false // dropping the fd closes it; the server sees a FIN
+            } else {
+                true
+            }
+        });
     }
 }
 
@@ -1092,6 +1161,10 @@ fn empty_aaaa_answer(b: &[u8]) -> Option<Vec<u8>> {
 impl Network for Stack {
     fn send(&mut self, p: Vec<u8>) {
         let Some(info) = PacketInfo::parse(&p) else { return };
+        // IPv4 fragments: no reassembly here, and only the first one has the ports.
+        if !info.is_v6 && u16_at(&p, 6) & 0x3FFF != 0 {
+            return;
+        }
         if info.is_v6 && !self.ipv6_allowed() {
             // With IPv4 only on a network that has IPv6, the tunnel's DNS servers may be IPv6
             // ones: their queries still go out (and AAAA is answered empty).
@@ -1351,6 +1424,75 @@ mod tests {
         // A late duplicate makes the app ACK again: silence, not an RST.
         app.send(&mut s, ACK, &[], &[]);
         assert!(turn(&mut s, 0).is_empty());
+    }
+
+    /// Server-first (an SSH or SMTP banner) with the app's ACK of our SYN-ACK lost: no data
+    /// before the SYN is acknowledged, the SYN-ACK comes again, and the banner then starts at
+    /// ISN+1 with nothing shifted.
+    #[test]
+    fn banner_waits_for_the_handshake_and_the_syn_ack_is_resent() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = server.local_addr().unwrap();
+        let srv = std::thread::spawn(move || {
+            let (mut c, _) = server.accept().unwrap();
+            c.write_all(b"SSH-2.0-banner\r\n").unwrap();
+            std::thread::sleep(Duration::from_millis(1500));
+        });
+        let mut s = stack();
+        let mut app = App::new(40012, addr);
+        app.send(&mut s, SYN, &[2, 4, 0x05, 0xB4], &[]);
+        let first = tcp_of(&until(&mut s, |g| !g.is_empty())[0]);
+        assert_eq!(first.flags, SYN | ACK);
+        // The app's ACK is "dropped": only SYN-ACKs may come, the first again after the RTO.
+        let again = until(&mut s, |g| !g.is_empty());
+        let g = tcp_of(&again[0]);
+        assert_eq!((g.flags, g.seq), (SYN | ACK, first.seq), "resent, no data yet");
+        app.ack = first.seq.wrapping_add(1);
+        app.send(&mut s, ACK, &[], &[]);
+        let got = until(&mut s, |g| g.iter().any(|p| !tcp_of(p).data.is_empty()));
+        let d = got.iter().map(|p| tcp_of(p)).find(|g| !g.data.is_empty()).unwrap();
+        assert_eq!(d.seq, first.seq.wrapping_add(1));
+        assert_eq!(d.data, b"SSH-2.0-banner\r\n");
+        srv.join().unwrap();
+    }
+
+    #[test]
+    fn late_syn_after_close_and_stray_rst_are_ignored() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = server.local_addr().unwrap();
+        let srv = std::thread::spawn(move || {
+            let (mut c, _) = server.accept().unwrap();
+            let mut b = [0u8; 3];
+            c.read_exact(&mut b).unwrap();
+            c.write_all(&b).unwrap();
+            let mut rest = Vec::new();
+            c.read_to_end(&mut rest).unwrap();
+            assert!(server.set_nonblocking(true).is_ok());
+            // no second connection may arrive from a late SYN
+            std::thread::sleep(Duration::from_millis(200));
+            server.accept().is_err()
+        });
+        let mut s = stack();
+        let mut app = App::new(40013, addr);
+        app.connect(&mut s);
+        // An RST far outside the window (a late copy from an earlier connection): ignored.
+        let real = app.seq;
+        app.seq = real.wrapping_add(10 << 20);
+        app.send(&mut s, RST, &[], &[]);
+        app.seq = real;
+        assert_eq!(s.sessions().0, 1, "still open");
+        app.send(&mut s, ACK | PSH | FIN, &[], b"abc");
+        let got = until(&mut s, |g| g.iter().any(|p| tcp_of(p).flags & FIN != 0));
+        // (the echo may have been resent after the FIN: the app has not acknowledged it)
+        let fin = got.iter().map(|p| tcp_of(p)).find(|g| g.flags & FIN != 0).unwrap();
+        app.ack = fin.seq.wrapping_add(1);
+        app.send(&mut s, ACK, &[], &[]);
+        assert_eq!(s.sessions().0, 0);
+        // The SYN of the finished connection, duplicated and late: no new upstream connection.
+        app.seq = 1000;
+        app.send(&mut s, SYN, &[], &[]);
+        assert_eq!(s.sessions().0, 0);
+        assert!(srv.join().unwrap(), "no spurious second connection");
     }
 
     #[test]
